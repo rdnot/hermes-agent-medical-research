@@ -18,14 +18,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tools.budget_config import DEFAULT_RESULT_SIZE_CHARS, DEFAULT_TURN_BUDGET_CHARS
+from tools.results import DEFAULT_RESULT_SIZE_CHARS, DEFAULT_TURN_BUDGET_CHARS
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
-from tools.tool_result_storage import PERSISTED_OUTPUT_TAG, extract_persisted_path
+from tools.results import PERSISTED_OUTPUT_TAG, extract_persisted_path
 
 TASK = "skill-spill-task"
 STUB_MARKER = '"content_returned": false'
 
-# FORK: the fork raises the per-result/per-turn caps (tools/budget_config.py 400K/500K vs upstream
+# FORK: the fork raises the per-result/per-turn caps (tools/results.py 400K/500K vs upstream
 # 100K/200K), so skill sizes are derived from the caps in upstream's proportions (1.5x the per-result
 # cap; 0.35/0.35/0.40 of the turn budget). On upstream values this is exactly 150K and 70K/70K/80K.
 _PER_RESULT_SPILL_CHARS = DEFAULT_RESULT_SIZE_CHARS * 3 // 2

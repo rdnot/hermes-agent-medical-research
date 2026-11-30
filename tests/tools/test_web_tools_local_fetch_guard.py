@@ -13,7 +13,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from tools import url_safety, web_tools
+from tools import web_tools
+from utils import url_safety
 
 
 @pytest.fixture
