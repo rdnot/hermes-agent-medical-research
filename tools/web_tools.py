@@ -1091,7 +1091,7 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
                     get_active_extract_provider,
                     get_provider as _wsp_get_provider,
                 )
-                from tools.interrupt import is_interrupted as _is_interrupted
+                from tools.context import is_interrupted as _is_interrupted
                 from tools.web_tools_local_deps import ensure_chromium, ensure_local_fetcher_stack
 
                 # First use on this machine: PM installs the web-local extra (recorded in its
