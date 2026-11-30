@@ -133,7 +133,10 @@ def test_zero_event_retry_without_prunable_output_logs_unchanged_resend(monkeypa
     agent.client = _zero_event_then_completed_client(seen)
     kwargs = _oversized_codex_kwargs(300_000)
     kwargs["input"][2]["output"] = ["not-a-string"]  # nothing prunable
-    kwargs["input"][0]["content"] = "u" * 300_000  # still a large payload
+    # FORK: derive the size from the turn budget in upstream's proportion (300K = 1.5x upstream's 200K);
+    # a literal 300K stays under the fork's 500K turn budget, so the retry path never logs.
+    from tools.results import DEFAULT_TURN_BUDGET_CHARS
+    kwargs["input"][0]["content"] = "u" * (DEFAULT_TURN_BUDGET_CHARS * 3 // 2)  # still a large payload
 
     with caplog.at_level(logging.INFO, logger="agent.codex_runtime"):
         response = agent._run_codex_stream(kwargs)
