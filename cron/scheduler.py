@@ -448,7 +448,7 @@ def _merge_mcp_into_per_job_toolsets(per_job: list[str], cfg: dict) -> list[str]
     if "no_mcp" in per_job:
         return result
     # lazy: avoid heavy hermes_cli import at module load; shares MCP-membership with gateway/CLI
-    from hermes_cli.tools_config import enabled_mcp_server_names
+    from tools.toolsets import enabled_mcp_server_names
     enabled_mcp = enabled_mcp_server_names(cfg)
     # A job names an MCP server by its TOOLSET name (``mcp-<server>``) or by the bare alias the
     # registry registers for it; compare against BOTH, or a job that named one server never matched
@@ -491,7 +491,7 @@ def _resolve_cron_enabled_toolsets(job: dict, cfg: dict) -> list[str]:
             return []
         return _merge_mcp_into_per_job_toolsets(list(per_job), cfg or {})
     try:
-        from hermes_cli.tools_config import _get_platform_tools  # lazy: avoid heavy import at cron module load
+        from tools.toolsets import _get_platform_tools  # lazy: avoid heavy import at cron module load
         return sorted(_get_platform_tools(cfg or {}, "cron"))
     except Exception as exc:
         raise RuntimeError(
@@ -1453,15 +1453,7 @@ def _run_no_agent_job(
     """no_agent short-circuit — the script IS the job (no AIAgent, no tokens). stdout → delivered
     verbatim; empty stdout or wakeAgent=false → silent success; non-zero exit/timeout → error alert.
     """
-    # Load .env first so auto-delivery can resolve *_HOME_CHANNEL: the agent path's per-run dotenv
-    # reload never runs for no_agent jobs. Does not override existing values.
-    try:
-        from hermes_cli.env_loader import load_hermes_dotenv
-
-        load_hermes_dotenv(hermes_home=_get_hermes_home())
-    except Exception:
-        logger.debug("Job '%s': no_agent .env reload failed", job_id, exc_info=True)
-
+    prepare_no_agent_delivery(job, job_id)  # .env + delivery code loaded before the script runs
     script_path = job.get("script")
     # Legacy/hand-edited no_agent job without a script: pause it, or it re-fires every tick.
     if not str(script_path or "").strip():
@@ -3202,7 +3194,7 @@ def _run_one_job_body(
         # and bookkeeping (gateway/run.py _profile_runtime_scope does the same per turn) — else the
         # ticker reads process-global TERMINAL_* env another profile pinned (#68559, #98581). A
         # malformed policy installs a refusal scope: terminal execution raises instead.
-        from tools.terminal_scope import (
+        from terminal_backends.terminal_scope import (
             install_profile_terminal_scope)
 
         _terminal_scope_token = install_profile_terminal_scope(_get_hermes_home())
@@ -3367,7 +3359,7 @@ def _run_one_job_body(
         if _fire_scope_tokens is not None:
             _reset_fire_secret_scope(_fire_scope_tokens)
         if _terminal_scope_token is not None:
-            from tools.terminal_scope import reset_terminal_scope
+            from terminal_backends.terminal_scope import reset_terminal_scope
 
             reset_terminal_scope(_terminal_scope_token)
 
@@ -3510,7 +3502,7 @@ def _launch_external_cron_worker(job: dict) -> bool:
 
     from agent.secret_scope import is_multiplex_active
     from cron.scheduler_provider import routed_profile_fire
-    from tools.environments.local import build_subprocess_env, strip_launch_profile_env
+    from terminal_backends.local import build_subprocess_env, strip_launch_profile_env
     from gateway.systemd_scope import (
         restart_safe_gateway_child_argv,
         scoped_spawn_lost_user_bus,
@@ -4263,6 +4255,7 @@ from cron.scheduler_prompt import (
 from cron.scheduler_preflight import (
     BLOCKED_CONFIG_MARKER, BLOCKED_CONFIG_SILENT_MARKER, _cron_preflight_enabled,
     _empty_requested_mcp_toolsets, _is_transient_provider_resolve_error, _preflight_job_config,
+    prepare_no_agent_delivery,
 )
 
 

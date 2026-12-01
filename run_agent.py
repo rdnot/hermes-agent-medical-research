@@ -102,7 +102,7 @@ if not _loaded_env_paths:
 
 
 from model_tools import get_toolset_for_tool
-from tools.terminal_tool_lifecycle import cleanup_vm, get_active_env
+from terminal_backends.lifecycle import cleanup_vm, get_active_env
 from tools.context import set_interrupt as _set_interrupt
 from browser.session_lifecycle import cleanup_browser
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
@@ -318,7 +318,7 @@ class AIAgent(
     def _session_row_model_config(self) -> Any:
         """``model_config`` for the lazily created session row: the init config plus a live /yolo toggled
         before the first turn (``hermes --resume`` restores it)."""
-        from tools.approval_yolo import with_session_yolo
+        from approval.yolo import with_session_yolo
         return with_session_yolo(self._session_init_model_config, self.session_id)
 
     def _ensure_db_session(self) -> None:
@@ -1479,7 +1479,7 @@ _LIST_TOOLS_USAGE = """
 def _print_tool_listing() -> None:
     """``--list_tools``: print toolsets (basic / composite / scenario / legacy), every tool, and usage examples."""
     from model_tools import get_all_tool_names, get_available_toolsets
-    from toolsets import get_all_toolsets, get_toolset_info
+    from tools.toolsets import get_all_toolsets, get_toolset_info
 
     print("📋 Available Tools & Toolsets:")
     print("-" * 50)

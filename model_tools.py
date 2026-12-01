@@ -21,12 +21,13 @@ from tools.registry import (
     CHECK_FN_CACHE_BYPASS, check_fn_cache_epoch, check_fn_cache_scope, check_fn_verdict_window, discover_builtin_tools,
     registry, tool_error)
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN
-from toolsets import resolve_toolset, validate_toolset
+from tools.toolsets import _is_delegated_child_context, _is_dispatcher_owned_worker, _select_tool_names
 from tools.arg_coercion import coerce_tool_args
 from tools.context import CallIds
 # A process that started on a release up to v0.23.5 keeps the modules it has loaded after an update;
-# their functions import these two names from this file. Remove at v0.27.0.
+# their functions import these names from this file. Remove at v0.27.0.
 from tools.context import CallIds as _CallIds, run_async as _run_async
+from tools.toolsets import _LEGACY_TOOLSET_MAP, _apply_toolset_selection
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 
 logger = logging.getLogger(__name__)
@@ -43,27 +44,6 @@ def suppress_post_tool_call_hook(suppressed: bool = True):
         yield
     finally:
         _post_tool_call_hook_suppressed.reset(token)
-
-# Platform-bundle names already flagged in disabled_toolsets (advisory logged once per name).
-_WARNED_DISABLED_BUNDLES: set = set()
-
-
-def _is_delegated_child_context() -> bool:
-    try:
-        from agent.delegation_context import is_delegated_child_context
-        return is_delegated_child_context()
-    except Exception:
-        return False
-
-
-def _is_dispatcher_owned_worker() -> bool:
-    """False when HERMES_KANBAN_* is present but this execution does not own it
-    (delegate_task child, or a cron job fired in-process from a worker)."""
-    try:
-        from agent.delegation_context import is_dispatcher_owned_worker_context
-        return is_dispatcher_owned_worker_context()
-    except Exception:
-        return True
 
 
 # --- Tool discovery (importing each tools/*.py triggers registry.register) ---
@@ -90,19 +70,6 @@ TOOLSET_REQUIREMENTS: dict[str, dict] = registry.get_toolset_requirements()
 
 # Tool names from the last get_tool_definitions() call (execute_code sandbox fallback).
 _last_resolved_tool_names: list[str] = []
-
-
-# Legacy toolset names (old _tools-suffixed names -> tool name lists)
-_LEGACY_TOOLSET_MAP = {
-    "web_tools": ["web_search", "web_extract"],
-    "terminal_tools": ["terminal"],
-    "vision_tools": ["vision_analyze"],
-    "image_tools": ["image_generate"],
-    "skills_tools": ["skills_list", "skill_view", "skill_manage"],
-    "cronjob_tools": ["cronjob_manage"],
-    "file_tools": ["read_file", "write_file", "patch", "search_files"],
-    "tts_tools": ["text_to_speech"],
-}
 
 
 # --- get_tool_definitions (the main schema provider) --------------------------
@@ -206,7 +173,7 @@ def _tool_defs_cache_key(
         cfg_fp = config_version(get_config_path())
     except (FileNotFoundError, OSError, ImportError):
         cfg_fp = None
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     return (
         registry.current_scope_key(), frozenset(enabled_toolsets) if enabled_toolsets is not None else None,
         frozenset(disabled_toolsets) if disabled_toolsets else None, registry._generation, cfg_fp,
@@ -214,64 +181,6 @@ def _tool_defs_cache_key(
         _is_delegated_child_context(), _is_dispatcher_owned_worker(), profile_scope, check_fn_cache_epoch(),
         hosted_scope() is not None,
     )
-
-
-def _apply_toolset_selection(tools: set, names: list[str], quiet_mode: bool, *, disable: bool) -> None:
-    """Add (or subtract) every toolset in *names* to/from *tools*, printing the selection unless quiet."""
-    from toolsets import bundle_non_core_tools, get_toolset
-    verb, icon = ("Disabled", "🚫") if disable else ("Enabled", "✅")
-    for name in names:
-        if validate_toolset(name):
-            label = f"{verb} toolset"
-            if disable and (name.startswith("hermes-") or (get_toolset(name) or {}).get("posture")):
-                # Bundles/postures re-list the core tools without owning them;
-                # subtracting the whole set would empty the list — remove only the non-core delta.
-                resolved = sorted(bundle_non_core_tools(name))
-                if not quiet_mode and name.startswith("hermes-") and name not in _WARNED_DISABLED_BUNDLES:
-                    _WARNED_DISABLED_BUNDLES.add(name)
-                    logger.info(
-                        "agent.disabled_toolsets contains platform-bundle name '%s'; core tools are "
-                        "preserved and only its platform-specific tools (%s) are removed. Bundle names "
-                        "usually belong in `toolsets:`, not `disabled_toolsets` (#33924).",
-                        name, ", ".join(resolved) if resolved else "none",
-                    )
-            else:
-                resolved = resolve_toolset(name)
-        elif name in _LEGACY_TOOLSET_MAP:
-            label = f"{verb} legacy toolset"
-            resolved = _LEGACY_TOOLSET_MAP[name]
-        else:
-            if not quiet_mode:
-                print(f"⚠️  Unknown toolset: {name}")
-            continue
-        (tools.difference_update if disable else tools.update)(resolved)
-        if not quiet_mode:
-            print(f"{icon} {label} '{name}': {', '.join(resolved) if resolved else 'no tools'}")
-
-
-def _select_tool_names(enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]], quiet_mode: bool) -> set:
-    """Tool names requested by the toolset selection (before check_fn filtering)."""
-    tools: set = set()
-    if enabled_toolsets is not None:
-        enabled = list(enabled_toolsets)
-        # Dispatcher-spawned kanban workers always get the lifecycle handoff
-        # tools, even when the assignee profile restricts its chat toolsets.
-        if (os.environ.get("HERMES_KANBAN_TASK") and not _is_delegated_child_context()
-                and _is_dispatcher_owned_worker() and "kanban" not in enabled):
-            enabled.append("kanban")
-        _apply_toolset_selection(tools, enabled, quiet_mode, disable=False)
-    else:
-        from toolsets import TOOLSET_SESSION_PLATFORMS, get_all_toolsets
-        for ts_name in get_all_toolsets():
-            if ts_name not in TOOLSET_SESSION_PLATFORMS:
-                tools.update(resolve_toolset(ts_name))
-    # Disabled toolsets are always subtracted LAST, so a tool in a disabled
-    # toolset is stripped even when a composite (hermes-cli) re-enables it.
-    # This ensures that even if a composite toolset (like hermes-cli) is enabled, any tools belonging to a
-    # disabled toolset are strictly stripped out. See issue #17309.
-    if disabled_toolsets:
-        _apply_toolset_selection(tools, disabled_toolsets, quiet_mode, disable=True)
-    return tools
 
 
 # --- Dynamic schema rewrites -------------------------------------------------
@@ -640,6 +549,20 @@ def _emit_post_tool_call_hook(
         logger.debug("post_tool_call hook error: %s", _hook_err)
 
 
+def _execute_code_tool_names(enabled_tools: list[str], enabled_toolsets: Optional[list[str]],
+                             disabled_toolsets: Optional[list[str]]) -> list[str]:
+    """Tools an execute_code script may import: the session's direct tools plus, when its
+    tool_call bridge is live, every deferred tool that bridge reaches. The execute_code
+    description is built before Tool Search deferral, so it already lists them (#161857)."""
+    if "tool_call" not in enabled_tools:
+        return enabled_tools
+    from tools import tool_search as ts
+    reachable = ts.scoped_deferrable_names(get_tool_definitions(
+        enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+        quiet_mode=True, skip_tool_search_assembly=True) or [])
+    return sorted(set(enabled_tools) | reachable)
+
+
 def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
                           enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]],
                           ids: Optional[CallIds] = None):
@@ -747,7 +670,7 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
 def _approval_observability(ids: CallIds):
     """Bind the approval observability context (turn/tool_call/session ids) for the block."""
     try:
-        from tools.approval_context import reset_current_observability_context, set_current_observability_context
+        from approval.context import reset_current_observability_context, set_current_observability_context
         tokens = set_current_observability_context(turn_id=ids.turn_id or "", tool_call_id=ids.tool_call_id or "",
                                                    session_id=ids.session_id or "")
     except Exception:
@@ -912,6 +835,8 @@ def handle_function_call(
 
         # duration_ms (monotonic) is exposed to post_tool_call / transform_tool_result.
         start = time.monotonic()
+        if function_name == "execute_code" and enabled_tools is not None:
+            enabled_tools = _execute_code_tool_names(enabled_tools, enabled_toolsets, disabled_toolsets)
         result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
                                enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware)
         duration_ms = _elapsed_ms(start)
