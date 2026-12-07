@@ -8,7 +8,13 @@ import type {
   HermesConnection
 } from '@/global'
 import { createServedProfiles, SERVED_SET_READ_TIMEOUT_MS, type ServedProfiles } from '@/lib/browser-served-profiles'
-import { browserApi, BrowserApiError, type BrowserBootstrap, websocketUrl } from '@/lib/browser-transport'
+import {
+  browserApi,
+  BrowserApiError,
+  type BrowserBootstrap,
+  isMachineAsleep,
+  websocketUrl
+} from '@/lib/browser-transport'
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 
 /**
@@ -151,6 +157,8 @@ export function registryChanges(
 export interface BrowserSavedConnections {
   /** A saved connection this page reaches through its gateway, or undefined (`local` included). */
   gateway: (connectionId: null | string | undefined) => DesktopRegistryConnection | undefined
+  /** Cached non-local saved connections from the last snapshot, or null before the first list read. */
+  cachedGateways: () => DesktopRegistryConnection[] | null
   /** The saved connections other than this machine's own, read fresh. */
   gateways: () => Promise<DesktopRegistryConnection[]>
   /** The bootstrap a request for *connectionId* rides: the serving gateway's, or its relay's. */
@@ -330,10 +338,12 @@ export function createBrowserSavedConnections({
   const serves = (connectionId: string, profile?: null | string) =>
     !profile?.trim() || (served.get(servedKey(connectionId))?.serves(profile) ?? true)
 
-  const installedProfiles = async (connectionId: string, timeoutMs: number) => {
+  // `background`: the roster's poll, which must not wake a sleeping Hermes Cloud machine.
+  const installedProfiles = async (connectionId: string, timeoutMs: number, background = false) => {
     const result = await browserApi<{ profiles?: { name?: string }[] }>(bootstrapFor(connectionId), {
       path: '/api/profiles',
-      timeoutMs
+      timeoutMs,
+      ...(background ? { passive: true } : {})
     })
 
     const names = [
@@ -368,12 +378,13 @@ export function createBrowserSavedConnections({
 
     try {
       names = await withTimeout(
-        installedProfiles(connectionId, timeoutMs),
+        installedProfiles(connectionId, timeoutMs, true),
         timeoutMs,
         `${row?.label ?? connectionId} did not answer`
       )
     } catch (error) {
-      const detail = relayRefusalDetail(error)
+      // A sleeping Cloud machine's refusal stays typed: the roster lists it connect-on-demand.
+      const detail = isMachineAsleep(error) ? null : relayRefusalDetail(error)
 
       if (detail) {
         throw new Error(detail, { cause: error })
@@ -421,6 +432,7 @@ export function createBrowserSavedConnections({
 
   return {
     bootstrapFor,
+    cachedGateways: () => (snapshot ? snapshot.connections.filter(row => row.kind !== 'local') : null),
     connection,
     connections,
     gateway,
