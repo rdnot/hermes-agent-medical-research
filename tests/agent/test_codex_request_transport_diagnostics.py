@@ -157,8 +157,11 @@ def test_zero_event_retry_keeps_a_skill_whole_and_spills_the_oversized_sibling(m
     agent = _build_agent(monkeypatch)
     seen: list = []
     agent.client = _zero_event_then_completed_client(seen)
-    kwargs = _oversized_codex_kwargs(300_000)
-    skill = "s" * 208_000
+    # FORK: derive both sizes from the turn budget in upstream's proportions (300K = 1.5x and 208K = 1.04x
+    # upstream's 200K); literal sizes stay under the fork's 400K/500K caps, so nothing would spill.
+    from tools.results import DEFAULT_TURN_BUDGET_CHARS
+    kwargs = _oversized_codex_kwargs(DEFAULT_TURN_BUDGET_CHARS * 3 // 2)
+    skill = "s" * (DEFAULT_TURN_BUDGET_CHARS * 104 // 100)
     kwargs["input"][3:3] = [{"type": "function_call", "call_id": "call_skill", "name": "skill_view", "arguments": "{}"},
                             {"type": "function_call_output", "call_id": "call_skill", "output": skill}]
 
