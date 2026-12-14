@@ -1,10 +1,8 @@
-"""skill_view's repeat-view stub after the executor delivered only a spill preview of the first view.
+"""skill_view delivery through the real executor: whole skills, and the repeat-view stub.
 
-A skill_view result over the per-result budget, or one the per-turn budget spills out of a parallel batch,
-reaches the model as a short ``<persisted-output>`` preview plus a file path. A later view of the same
-unchanged skill must lead back to the content (a preview again, or the guardrail's reference to the spill
-file), never the "unchanged, refer to the earlier skill_view result; it is still current and complete"
-stub: the model never held that result.
+A skill_view result is exempt from the per-result and per-turn spill budgets, so even a skill over
+both reaches the model whole (as ``hermes -s`` preloads it). The repeat-view stub ("unchanged, refer to
+the earlier skill_view result") is only correct because the model really holds that earlier result.
 """
 
 from __future__ import annotations
@@ -20,14 +18,15 @@ import pytest
 
 from tools.results import DEFAULT_RESULT_SIZE_CHARS, DEFAULT_TURN_BUDGET_CHARS
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
-from tools.results import PERSISTED_OUTPUT_TAG, extract_persisted_path
+from tools.results import PERSISTED_OUTPUT_TAG
 
 TASK = "skill-spill-task"
 STUB_MARKER = '"content_returned": false'
 
 # FORK: the fork raises the per-result/per-turn caps (tools/results.py 400K/500K vs upstream
 # 100K/200K), so skill sizes are derived from the caps in upstream's proportions (1.5x the per-result
-# cap; 0.35/0.35/0.40 of the turn budget). On upstream values this is exactly 150K and 70K/70K/80K.
+# cap; 0.35/0.35/0.40 of the turn budget). On upstream values this is exactly 150K and 70K/70K/80K,
+# so the "loads whole even over both budgets" cases stay non-vacuous on the fork.
 _PER_RESULT_SPILL_CHARS = DEFAULT_RESULT_SIZE_CHARS * 3 // 2
 _TURN_SHARE_SMALL = DEFAULT_TURN_BUDGET_CHARS * 35 // 100
 _TURN_SHARE_LARGE = DEFAULT_TURN_BUDGET_CHARS * 40 // 100
@@ -105,30 +104,38 @@ def _run(home, monkeypatch, *batches, dedup_reset_before: tuple[int, ...] = ()) 
     return {m["tool_call_id"]: m["content"] for m in result["messages"] if m.get("role") == "tool"}
 
 
-def test_views_after_a_per_result_spill_lead_back_to_the_skill(home, monkeypatch):
+def _step_lines(name: str, chars: int) -> int:
+    head = f"---\nname: {name}\ndescription: Spill probe.\n---\n# {name}\n\n"
+    return (chars - len(head)) // len(f"Step for {name}: follow the procedure exactly.\n")
+
+
+def _whole(row: str, name: str, chars: int) -> bool:
+    return PERSISTED_OUTPUT_TAG not in row and row.count(f"Step for {name}:") == _step_lines(name, chars)
+
+
+def test_a_skill_over_the_result_budget_loads_whole_and_repeat_views_dedup(home, monkeypatch):
+    # A skill is the rulebook the model acts on: it loads whole like `hermes -s`, never as a
+    # 1,500-char spill preview that reads as "I have the skill" with the rules missing.
     _write_skill(home, "big-skill", _PER_RESULT_SPILL_CHARS)
 
     rows = _run(home, monkeypatch, *(_views(view, "big-skill") for view in ("first", "again", "third")))
 
-    spill_path = extract_persisted_path(rows["first_big-skill"])
-    assert spill_path
+    assert _whole(rows["first_big-skill"], "big-skill", _PER_RESULT_SPILL_CHARS)
     for view in ("again_big-skill", "third_big-skill"):
-        assert STUB_MARKER not in rows[view]
-        assert PERSISTED_OUTPUT_TAG in rows[view] or spill_path in rows[view]
+        assert STUB_MARKER in rows[view]
 
 
-def test_view_after_a_turn_budget_spill_serves_only_the_spilled_skill_again(home, monkeypatch):
-    for name, chars in (("skill-a", _TURN_SHARE_SMALL), ("skill-b", _TURN_SHARE_SMALL),
-                        ("skill-c", _TURN_SHARE_LARGE)):
+def test_a_batch_of_skills_over_the_turn_budget_loads_every_skill_whole(home, monkeypatch):
+    sizes = (("skill-a", _TURN_SHARE_SMALL), ("skill-b", _TURN_SHARE_SMALL), ("skill-c", _TURN_SHARE_LARGE))
+    for name, chars in sizes:
         _write_skill(home, name, chars)
 
     rows = _run(home, monkeypatch, _views("first", "skill-a", "skill-b", "skill-c"),
                 _views("again", "skill-a", "skill-c"))
 
-    assert PERSISTED_OUTPUT_TAG not in rows["first_skill-a"]
-    assert PERSISTED_OUTPUT_TAG in rows["first_skill-c"]
-    assert "Step for skill-c" in rows["again_skill-c"] and STUB_MARKER not in rows["again_skill-c"]
-    assert STUB_MARKER in rows["again_skill-a"]
+    for name, chars in sizes:
+        assert _whole(rows[f"first_{name}"], name, chars)
+    assert STUB_MARKER in rows["again_skill-a"] and STUB_MARKER in rows["again_skill-c"]
 
 
 def test_view_delivered_whole_with_a_guardrail_warning_keeps_its_entry(home, monkeypatch):
@@ -189,8 +196,7 @@ def test_tool_executor_loads_and_runs_against_n1_skills_tool_dedup(home, monkeyp
     monkeypatch.setattr(tools, "skills_tool_dedup", legacy_dedup, raising=False)
 
     _write_skill(home, "big-skill", _PER_RESULT_SPILL_CHARS)
-    for name, chars in (("skill-a", _TURN_SHARE_SMALL), ("skill-b", _TURN_SHARE_SMALL),
-                        ("skill-c", _TURN_SHARE_LARGE)):
+    for name, chars in (("skill-a", _TURN_SHARE_SMALL), ("skill-b", _TURN_SHARE_SMALL), ("skill-c", _TURN_SHARE_LARGE)):
         _write_skill(home, name, chars)
 
     with _without_tool_executor():
@@ -201,9 +207,9 @@ def test_tool_executor_loads_and_runs_against_n1_skills_tool_dedup(home, monkeyp
             _views("par", "skill-a", "skill-b", "skill-c"),
         )
 
-    assert PERSISTED_OUTPUT_TAG in rows["seq_big-skill"]
-    assert PERSISTED_OUTPUT_TAG in rows["par_skill-c"]
-    assert "Step for skill-a" in rows["par_skill-a"]
+    assert _whole(rows["seq_big-skill"], "big-skill", _PER_RESULT_SPILL_CHARS)
+    assert _whole(rows["par_skill-c"], "skill-c", _TURN_SHARE_LARGE)
+    assert _whole(rows["par_skill-a"], "skill-a", _TURN_SHARE_SMALL)
 
 
 def test_tool_executor_does_not_swallow_missing_skills_tool_dedup_module(monkeypatch):
