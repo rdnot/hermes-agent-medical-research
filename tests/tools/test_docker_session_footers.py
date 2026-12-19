@@ -1,5 +1,6 @@
 """Paging links must name a copy the bound Docker session can read."""
 
+import math
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -10,8 +11,13 @@ from agent.subagents.results import _trim_summary_with_footer
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends.terminal_scope import bind_terminal_task, reset_terminal_scope, set_terminal_scope
 from tools import terminal_tool, web_tools_truncate
-from tools.results import BudgetConfig
+from tools.results import DEFAULT_RESULT_SIZE_CHARS, DEFAULT_TURN_BUDGET_CHARS, BudgetConfig
 from tools.web_tools_truncate import _truncate_with_footer
+
+# FORK: payloads are sized in upstream's proportions to the per-result / per-turn caps
+# (upstream 100K/200K -> identical literals there; the fork's 400K/500K scale them up).
+_RESULT_SCALE = DEFAULT_RESULT_SIZE_CHARS / 100_000
+_TURN_SCALE = DEFAULT_TURN_BUDGET_CHARS / 200_000
 
 
 def _container(copies, mode="active"):
@@ -139,7 +145,7 @@ def test_per_tool_budget_without_routed_container(monkeypatch, tmp_path, docker_
             agent._subdirectory_hints.check_tool_call.return_value = ""
             agent._tool_result_content_for_active_model.side_effect = lambda name, v: v["content"] if multimodal else v
             agent.tool_result_metadata_callback = None
-            text = "second profile\n" * 12000
+            text = "second profile\n" * int(12000 * _RESULT_SCALE)  # FORK: over the per-result cap
             value = {"_multimodal": True, "content": [{"type": "text", "text": text}]} if multimodal else text
             messages = []
             _commit_tool_result(agent, messages, _ToolCallRef("browser_exec", {}, "parent", "testcall", []),
@@ -166,7 +172,7 @@ def test_turn_budget_without_routed_container(monkeypatch, tmp_path, docker_scop
             assert terminal_tool._resolve_container_task_id("parent") not in active
             page, _ = _truncate_with_footer("second profile\n" * 5000, "https://example.org", 30000)
             messages = [dict(role="tool", name="web_extract", tool_call_id=f"page{i}", content=page)
-                        for i in range(7)]
+                        for i in range(math.ceil(7 * _TURN_SCALE))]  # FORK: over the turn budget
             _finalize_tool_batch(MagicMock(), messages, "parent", len(messages), BudgetConfig())
             assert not copies
             assert any("Full output could not be saved" in msg["content"] for msg in messages)
@@ -191,7 +197,7 @@ def test_batch_image_result_copy(monkeypatch, docker_scope, mode, task):
     agent._subdirectory_hints.check_tool_call.return_value = ""
     agent._tool_result_content_for_active_model.side_effect = lambda name, v: v
     messages = []
-    text = "long result\n" * 12000
+    text = "long result\n" * int(12000 * _RESULT_SCALE)  # FORK: over the per-result cap
     with bind_terminal_task(task):
         _commit_tool_result(agent, messages, _ToolCallRef("browser_exec", {}, task, "large", []),
                             text, budget=BudgetConfig(), tool_duration=1, is_error=False, blocked=False,

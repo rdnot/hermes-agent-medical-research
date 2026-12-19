@@ -37,9 +37,12 @@ def test_search_count_survives_hints_and_spillover():
 def test_search_collection_spills_keep_exact_and_bounded_counts():
     from agent.context_compressor_prune import unread_excerpt_stub
     from tools.builtin.files.models import SearchResult
-    from tools.results import maybe_persist_tool_result
+    from tools.results import DEFAULT_RESULT_SIZE_CHARS, maybe_persist_tool_result
 
-    paths = [f"src/{'x' * 180}{i}" for i in range(600)]
+    # FORK: pad in upstream's proportion to the per-result cap (180 at upstream's 100K) so the
+    # collection still spills under the fork's 400K cap.
+    pad = 180 * DEFAULT_RESULT_SIZE_CHARS // 100_000
+    paths = [f"src/{'x' * pad}{i}" for i in range(600)]
     for result, expected in (
         (SearchResult(files=paths, total_count=600), " -> 600 matches"),
         (SearchResult(counts=dict.fromkeys(paths, 1), total_count=601, truncated=True),
