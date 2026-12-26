@@ -38,3 +38,20 @@ def test_settlement_prepare_result_keeps_tool_summary():
     outcome, stored = prepare_result({"payload": {"text": "hi"}}, "ok", "completed", result)
     assert outcome == "completed"
     assert stored["result"]["tool_summary"] == "S"
+
+
+def test_build_tools_summary_tolerates_non_object_arguments():
+    # Models can emit a JSON array/string/number as tool arguments; the summary must
+    # render it instead of raising inside the final-response phase (turn crash).
+    from agent.conversation_loop import _build_tools_summary
+    summary = _build_tools_summary([
+        {"name": "web_search", "arguments": ["stemi", 2]},
+        {"name": "terminal", "arguments": "x" * 80},
+        {"name": "read_file", "arguments": 7},
+        {"name": "web_extract", "arguments": {"urls": ["https://a"], "format": "md", "extra": 1}},
+        "not-a-dict",
+    ])
+    assert "- web_search(['stemi', 2])" in summary
+    assert "- terminal(" + "x" * 47 + "...)" in summary
+    assert "- read_file(7)" in summary
+    assert 'web_extract(urls="[\'https://a\']", format="md", ... +1 more)' in summary

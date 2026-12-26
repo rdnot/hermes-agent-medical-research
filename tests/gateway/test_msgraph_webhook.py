@@ -329,5 +329,7 @@ def test_notification_text_is_whole_or_marked_as_cut(prompt):
         return adapter._build_message_event(notification, "receipt").text
 
     assert "LAST_FIELD" in text(6000)
-    huge = text(300_000)
+    from tools.results import DEFAULT_RESULT_SIZE_CHARS as _CAP
+    s = _CAP // 100_000  # FORK: sizes are relative to the result cap (1 upstream, 4 on the fork's 400K)
+    huge = text(300_000 * s)
     assert "LAST_FIELD" not in huge and "chars omitted" in huge

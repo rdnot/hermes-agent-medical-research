@@ -15,6 +15,7 @@ from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tests.tools.mcp.fixtures import reset_mcp_state, stdio_server_config
 from tools.calls import handle_function_call
 from tools.mcp.manager import discover_mcp_tools
+from tools.results import DEFAULT_RESULT_SIZE_CHARS
 
 _CATALOG = """
 import os
@@ -44,7 +45,7 @@ def catalog_probe(ctx: ToolCall) -> dict:
     services = ctx.services
     echo = services.mcp.call("local", "echo", {"text": "hi"})
     shaped = services.mcp.call("local", "structured", {"key": "k", "count": 2})
-    large = services.mcp.call("local", "large_text", {"length": 150000})
+    large = services.mcp.call("local", "large_text", {"length": __FORK_LARGE__})
     missing = services.mcp.call("local", "absent")
     return {
         "pid": os.getpid(),
@@ -58,7 +59,8 @@ def catalog_probe(ctx: ToolCall) -> dict:
         "settings": [services.host_settings.get("display.language"), services.host_settings.get("terminal.backend")],
         "unlisted": refused(lambda: services.host_settings.get("model.api_key")),
     }
-"""
+""".replace(  # FORK: past the result cap (1x upstream, 4x on the fork's 400K)
+    "__FORK_LARGE__", str(150_000 * (DEFAULT_RESULT_SIZE_CHARS // 100_000)))
 
 
 def _skill(home: Path, folder: str, name: str, description: str) -> None:

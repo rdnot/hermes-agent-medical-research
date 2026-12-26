@@ -19,7 +19,9 @@ def test_large_json_answer_arrives_whole(answer):
 
 @pytest.mark.parametrize("key, ok", [("result", True), ("error", False)])
 def test_large_text_answer_keeps_its_verdict_and_is_flagged(key, ok):
-    envelope = PluginContext._mcp_envelope(json.dumps({key: "word " * 60_000}))
+    from tools.results import DEFAULT_RESULT_SIZE_CHARS as _CAP
+    s = _CAP // 100_000  # FORK: sizes are relative to the result cap (1 upstream, 4 on the fork's 400K)
+    envelope = PluginContext._mcp_envelope(json.dumps({key: "word " * (60_000 * s)}))
     assert envelope["ok"] is ok and envelope["truncated"] is True
     assert envelope[key].startswith("word word") and "chars omitted" in envelope[key]
     assert "truncated" not in PluginContext._mcp_envelope(json.dumps({key: "word " * 15_000}))

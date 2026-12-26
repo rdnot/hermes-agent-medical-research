@@ -209,7 +209,9 @@ class TestMemoryManager:
             "hooks": {"output_spill": {} if hooks_enabled else {"enabled": False}},
         })
         text = "start\n" + "ranked middle\n" * 5_000 + "end\n"  # over the opt-in threshold, under the ceiling
-        hook_text = text * 2
+        from tools.results import DEFAULT_RESULT_SIZE_CHARS as _CAP
+        s = _CAP // 100_000  # FORK: sizes are relative to the result cap (1 upstream, 4 on the fork's 400K)
+        hook_text = text * (2 * s)
         spill = tmp_path / "cache" / "spillover"
         provider = FakeMemoryProvider("external")
         provider._prefetch_result = text

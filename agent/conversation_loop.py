@@ -982,11 +982,20 @@ def _build_tools_summary(tool_calls):
 
     lines = ["**Tools used:**"]
     for item in tool_calls:
-        name = item.get("name", "unknown")
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name") or "unknown"
         args = item.get("arguments", {})
 
         if not args:
             lines.append(f"- {name}()")
+        elif not isinstance(args, dict):
+            # FORK: models can emit non-object JSON (array/string/number) as tool
+            # arguments; render it compactly instead of crashing the final response.
+            text = str(args)
+            if len(text) > 50:
+                text = text[:47] + "..."
+            lines.append(f"- {name}({text})")
         else:
             arg_parts = []
             for key, value in list(args.items())[:2]:

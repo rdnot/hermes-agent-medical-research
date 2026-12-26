@@ -1246,10 +1246,12 @@ class TestLargePayload:
         assert "x" * 60_000 in prompt and '"last": "END"' in prompt
 
     def test_beyond_it_the_agent_gets_a_preview_and_the_file(self):
-        payload = {"issue": {"body": "x" * 150_000, "last": "END"}, "title": "T"}
+        from tools.results import DEFAULT_RESULT_SIZE_CHARS as _CAP
+        s = _CAP // 100_000  # FORK: sizes are relative to the result cap (1 upstream, 4 on the fork's 400K)
+        payload = {"issue": {"body": "x" * (150_000 * s), "last": "END"}, "title": "T"}
         prompt = _make_adapter()._render_prompt("{title}: {issue}\nKeep these instructions.", payload, "push", "r",
                                                 reader="agent")
-        assert len(prompt) < 50_000 and prompt.startswith("T: ") and prompt.endswith("\nKeep these instructions.")
+        assert len(prompt) < 50_000 * s and prompt.startswith("T: ") and prompt.endswith("\nKeep these instructions.")
         assert json.loads(self._saved(prompt)) == payload["issue"]
 
     def test_a_text_field_stays_whole_for_a_route_that_cannot_open_files(self):
@@ -1264,16 +1266,20 @@ class TestLargePayload:
             def render(limit=None):
                 return adapter._render_prompt("", {"n": f"event-{i}", "body": body}, "t", "r", reader="agent", limit=limit)
             return QueuedEvent(str(i), "r", "t", render(), render)
-        context = batch_context([event(i, "x" * 60_000) for i in range(10)] + [event(10, "small")])
-        assert len(context) < 120_000
+        from tools.results import DEFAULT_RESULT_SIZE_CHARS as _CAP
+        s = _CAP // 100_000  # FORK: sizes are relative to the result cap (1 upstream, 4 on the fork's 400K)
+        context = batch_context([event(i, "x" * (60_000 * s)) for i in range(10)] + [event(10, "small")])
+        assert len(context) < 120_000 * s
         assert all(f'"event-{i}"' in context for i in range(11))
 
     def test_batched_events_with_several_fields_stay_near_the_old_size(self):
         from gateway.platforms.webhook_batch import QueuedEvent, batch_context
-        adapter, payload = _make_adapter(), {k: {"text": k * 20_000} for k in "abc"}
+        from tools.results import DEFAULT_RESULT_SIZE_CHARS as _CAP
+        s = _CAP // 100_000  # FORK: sizes are relative to the result cap (1 upstream, 4 on the fork's 400K)
+        adapter, payload = _make_adapter(), {k: {"text": k * (20_000 * s)} for k in "abc"}
         def render(limit=None):
             return adapter._render_prompt("{a} {b} {c}", payload, "t", "r", reader="agent", limit=limit)
-        assert len(batch_context([QueuedEvent(str(i), "r", "t", render(), render) for i in range(20)])) < 160_000
+        assert len(batch_context([QueuedEvent(str(i), "r", "t", render(), render) for i in range(20)])) < 160_000 * s
 
     @pytest.mark.asyncio
     async def test_a_chat_post_is_cut_visibly_and_names_no_file(self):
@@ -1296,4 +1302,6 @@ class TestLargePayload:
         def render(body):
             return render_mcp_event_prompt(adapter, route, {"event_id": "e1", "data": {"body": body}}, "t", "r", "agent")
         assert "{event_id}" + "x" * 50_000 in render("{event_id}" + "x" * 50_000)
-        assert json.loads(self._saved(render("x" * 150_000))) == {"body": "x" * 150_000}
+        from tools.results import DEFAULT_RESULT_SIZE_CHARS as _CAP
+        s = _CAP // 100_000  # FORK: sizes are relative to the result cap (1 upstream, 4 on the fork's 400K)
+        assert json.loads(self._saved(render("x" * (150_000 * s)))) == {"body": "x" * (150_000 * s)}

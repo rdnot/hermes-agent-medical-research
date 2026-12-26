@@ -488,6 +488,7 @@ class TestEvaluateResult:
         from hermes_cli.plugins import get_plugin_manager
         from tools.calls import handle_function_call
         from tools.results import DEFAULT_RESULT_SIZE_CHARS
+        s = DEFAULT_RESULT_SIZE_CHARS // 100_000  # FORK: payload relative to the result cap (1 upstream, 4 on the fork)
 
         script = _write_script(tmp_path, "block.py", (
             f"#!{sys.executable}\nimport json, sys\n"
@@ -500,7 +501,7 @@ class TestEvaluateResult:
         try:
             with caplog.at_level("INFO", logger="agent.shell_hooks.runner"):
                 reason = json.loads(handle_function_call("read_file", {"path": "x", "limit": 5000}))["error"]
-                huge = json.loads(handle_function_call("read_file", {"path": "x", "limit": 200_000}))["error"]
+                huge = json.loads(handle_function_call("read_file", {"path": "x", "limit": 200_000 * s}))["error"]
         finally:
             hooks.clear()
             hooks.update(before)
