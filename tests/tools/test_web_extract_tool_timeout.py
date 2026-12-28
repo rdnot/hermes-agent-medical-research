@@ -108,3 +108,35 @@ async def test_local_mode_cloud_fallback_loads_the_provider_plugins_first(hangin
     monkeypatch.setattr(web_tools, "_fetch_and_process_locally", _local_fails)
     payload = await asyncio.wait_for(web_tools.web_extract_tool(URLS), timeout=5)
     _assert_timed_out(payload, hanging_provider.name)  # reached the provider
+
+
+class _ShortListProvider(_HangingExtractProvider):
+    """Reports nothing at all for a URL it could not fetch, as real vendors do."""
+
+    async def extract(self, urls, **kwargs):
+        return [{"url": u, "title": "Cloud", "content": "cloud body", "error": None} for u in urls[:1]]
+
+
+@pytest.mark.asyncio
+async def test_local_mode_cloud_fallback_survives_a_provider_that_omits_a_url(hanging_provider, monkeypatch):
+    """A short provider list must cost only the URL it left out: it names that URL's failure and keeps
+    both the page fetched locally and the one the provider did return, in input order."""
+    provider = _ShortListProvider()
+    web_search_registry.register_provider(provider)
+    monkeypatch.setattr("tools.web_result_cache.extract_cache_put", lambda *a, **k: None)
+    monkeypatch.setattr(
+        web_tools, "_load_web_config",
+        lambda: {"extract_backend": "local", "backend": provider.name},
+    )
+    urls = ["https://example.com/a", "https://example.com/local", "https://example.com/b"]
+
+    async def _only_one_local(url, timeout=60):
+        return {"url": url, "title": "Local", "content": "local body"} if url.endswith("/local") else None
+
+    monkeypatch.setattr(web_tools, "_fetch_and_process_locally", _only_one_local)
+    payload = json.loads(await asyncio.wait_for(web_tools.web_extract_tool(urls), timeout=5))
+    results = payload["results"]
+    assert [r["url"] for r in results] == urls
+    assert [r["content"] for r in results] == ["cloud body", "local body", ""]
+    assert not results[0]["error"] and not results[1]["error"]
+    assert results[2]["error"] == wte._NO_RESULT_ERROR

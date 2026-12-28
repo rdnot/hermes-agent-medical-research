@@ -1186,9 +1186,11 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
                         # Same capped dispatch as the cloud path: web.extract_timeout bounds the
                         # vendor call and a timed-out batch gets the one-shot keyless rescue.
                         fallback_results = await _dispatch_extract(fb_provider, failed_urls, format)
-                        # Place fallback results back into their original positions
-                        for (pos, _u), fb_res in zip(failed_positions, fallback_results):
-                            results[pos] = fb_res
+                        # Back into their original positions. A provider may omit a URL it could not
+                        # fetch; the merge names that failure instead of leaving a hole in the batch.
+                        done = {pos: res for pos, res in enumerate(results) if res is not None}
+                        results = _merge_in_order(
+                            len(safe_urls), done, [pos for pos, _ in failed_positions], failed_urls, fallback_results)
                     else:
                         # No extract-capable fallback available
                         for pos, u in failed_positions:
