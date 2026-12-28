@@ -11,6 +11,7 @@ import pytest
 from tools import web_tools as wt
 
 PMC = "https://pmc.ncbi.nlm.nih.gov/articles/PMC7241411/"
+BOOKSHELF = "https://www.ncbi.nlm.nih.gov/books/NBK459269/"
 COOKIE_SHELL = b"<html><body><p>Cookies must be enabled to view this page.</p><script>challengeId=1</script></body></html>"
 ARTICLE = b'<html><body><main id="main-content"><section class="abstract">' + b"Pneumonia overview. " * 300 + b"</section></main></body></html>"
 
@@ -104,6 +105,33 @@ async def test_shells_and_error_pages_fall_back_instead_of_returning_content(mon
     monkeypatch.setattr(wt, "_fetch_raw", _raw)
     monkeypatch.setattr(wt, "_fetch_jina", _no_jina)
     assert await wt._fetch_and_process_locally(PMC, timeout=5) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("body", "accepted"), [
+    # reCAPTCHA page from the httpx last resort: was returned as a 131-character "article"
+    (b"<title>Checking your browser - reCAPTCHA</title><p>Checking your browser before accessing</p>"
+     b"<script src=recaptcha/enterprise.js></script>", False),
+    (COOKIE_SHELL, False),
+    # a short index page is real content, unlike a title-only PubMed shell
+    (b"<html><body><h1>StatPearls</h1><p>" + b"Index of chapters. " * 20 + b"</p></body></html>", True),
+])
+async def test_bookshelf_rejects_challenges_but_keeps_short_pages(monkeypatch, body, accepted):
+    jina_calls = []
+
+    async def _raw(url, timeout=60):
+        return body, {"content-type": "text/html"}, 200, "httpx", url
+
+    async def _no_jina(url, timeout=30):
+        jina_calls.append(url)
+
+    monkeypatch.setattr(wt, "_fetch_raw", _raw)
+    monkeypatch.setattr(wt, "_fetch_jina", _no_jina)
+    entry = await wt._fetch_and_process_locally(BOOKSHELF, timeout=5)
+    assert (entry is not None) is accepted
+    assert jina_calls == ([] if accepted else [BOOKSHELF])
+    if accepted:
+        assert "Index of chapters." in entry["content"]
 
 
 @pytest.mark.asyncio

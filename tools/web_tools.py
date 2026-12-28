@@ -465,6 +465,10 @@ def _is_ncbi_article_url(url: str) -> bool:
     return any(host in lowered for host in _NCBI_BROWSER_HOSTS)
 
 
+def _is_bookshelf_url(url: str) -> bool:
+    return "ncbi.nlm.nih.gov/books/" in url.lower()
+
+
 def _visible_text(raw_html: str) -> str:
     text = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>|<[^>]+>", " ", raw_html, flags=re.IGNORECASE)
     return re.sub(r"\s+", " ", text).strip()
@@ -602,7 +606,7 @@ async def _fetch_raw(url: str, timeout: int = 60) -> tuple[bytes, dict, int, str
     # NCBI Bookshelf keeps curl_cffi (its SSR pages pass _is_content_sufficient) and gets the same
     # browser wait only if it falls through to Scrapling.
     is_pubmed = _is_ncbi_article_url(url)
-    is_bookshelf = "ncbi.nlm.nih.gov/books/" in url.lower()
+    is_bookshelf = _is_bookshelf_url(url)
     if is_pubmed:
         logger.debug("PubMed detected — skipping curl_cffi, routing through Scrapling")
 
@@ -844,16 +848,16 @@ async def _fetch_and_process_locally(url: str, timeout: int = 60) -> Optional[di
     # PubMed/PMC answer every raw tier with a 2xx challenge or title-only shell when they are not
     # satisfied. Never process/cache that as a 40-word "success": try Jina Reader, and if it cannot
     # get the article either, fall back like any other local failure. PDFs carry no HTML markers.
-    if (
-        _is_ncbi_article_url(url)
-        and "application/pdf" not in content_type.lower()
-        and not _has_pubmed_article_content(content_bytes)
+    # Bookshelf is rejected only on a challenge page: its short index pages are legitimate content.
+    if "application/pdf" not in content_type.lower() and (
+        not _has_pubmed_article_content(content_bytes) if _is_ncbi_article_url(url)
+        else _is_bookshelf_url(url) and _is_recaptcha_challenge(content_bytes)
     ):
-        logger.warning("PubMed/PMC raw fetch returned non-article HTML via %s; trying Jina fallback", fetcher)
+        logger.warning("NCBI raw fetch returned non-article HTML via %s; trying Jina fallback", fetcher)
         jina_result = await _fetch_jina(url, timeout=30)
         if jina_result is not None:
             return jina_result
-        logger.warning("PubMed/PMC: no local fetcher or Jina returned the article for %s; falling back", url)
+        logger.warning("NCBI: no local fetcher or Jina returned the article for %s; falling back", url)
         return None
 
     # Handle PDF
