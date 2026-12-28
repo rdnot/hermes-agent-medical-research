@@ -1139,6 +1139,9 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
                 # Phase 2: fallback to web.backend for failed URLs
                 if failed_positions:
                     failed_urls = [u for _, u in failed_positions]
+                    # As on the cloud path: with no discovery yet (scripts, subprocess runs) the registry
+                    # is empty, and a configured, keyed backend would read as "no cloud backend".
+                    _ensure_web_plugins_loaded()
                     # Resolve cloud fallback: try web.backend first, then extract_backend,
                     # then active extract provider walk
                     cfg = _load_web_config()

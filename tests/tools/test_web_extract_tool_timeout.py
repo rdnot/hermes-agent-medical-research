@@ -87,3 +87,24 @@ async def test_local_mode_cloud_fallback_hang_is_bounded_by_extract_timeout(hang
     monkeypatch.setattr(web_tools, "_fetch_and_process_locally", _local_fails)
     payload = await asyncio.wait_for(web_tools.web_extract_tool(URLS), timeout=5)
     _assert_timed_out(payload, hanging_provider.name)
+
+
+@pytest.mark.asyncio
+async def test_local_mode_cloud_fallback_loads_the_provider_plugins_first(hanging_provider, monkeypatch):
+    """A script or subprocess run reaches the fallback before plugin discovery: the registry is still
+    empty, and the configured backend must be loaded, not reported as missing."""
+    with web_search_registry._lock:
+        web_search_registry._providers.clear()
+    monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded",
+                        lambda: web_search_registry.register_provider(hanging_provider))
+    monkeypatch.setattr(
+        web_tools, "_load_web_config",
+        lambda: {"extract_backend": "local", "backend": hanging_provider.name},
+    )
+
+    async def _local_fails(url, timeout=60):
+        return None
+
+    monkeypatch.setattr(web_tools, "_fetch_and_process_locally", _local_fails)
+    payload = await asyncio.wait_for(web_tools.web_extract_tool(URLS), timeout=5)
+    _assert_timed_out(payload, hanging_provider.name)  # reached the provider
