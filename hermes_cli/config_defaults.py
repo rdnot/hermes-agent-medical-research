@@ -655,8 +655,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "idle_compact_after_seconds": 0,
         # Write the next summary in the background near the trigger (false: write each one when compaction runs).
         "prepare_ahead": True,
-        # Tool jumps: overlap on warm, mostly cached input. latency-first also permits cold input.
-        "post_tool_compaction": "cost-aware",
     },
     # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" (default) | "5m" | "1h"
     # (auto = 1h for human-paced sessions — cli/tui/desktop/messaging — and 5m for subagent, cron,
@@ -1175,7 +1173,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # null = 3 inside delegated subagents (they run unattended), unlimited for the main agent;
         # an explicit number applies everywhere; 0 = unlimited.
         "max_calls_per_image": None,
-        "replay_recent_images": 3,  # newest user images re-sent on turns rebuilt from state.db; 0 = off
+        "replay_recent_images": 3,  # newest user images re-sent on turns rebuilt from state.db (tool images all are); 0 = off
     },
     # "Hey Hermes" hands-free wake word: always-on, on-device hotword detection that starts a fresh
     # voice session. Off by default; toggle with /wake.
