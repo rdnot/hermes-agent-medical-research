@@ -1524,7 +1524,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `web.cache_exempt_hosts` | empty |  |  | [Web Search & Extract](../user-guide/features/web-search.md) |
 | `web.cache_ttl_minutes` | `20` |  |  | [Web Search & Extract](../user-guide/features/web-search.md) |
 | `web.extract_backend` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `web.extract_char_limit` | `15000` |  |  | [Web Search & Extract](../user-guide/features/web-search.md) |
+| `web.extract_char_limit` | `400000` |  |  | [Web Search & Extract](../user-guide/features/web-search.md) |
 | `web.keyless_fallback` | `true` |  |  | [Web Search & Extract](../user-guide/features/web-search.md) |
 | `web.keyless_rescue` | `true` |  |  | [Web Search & Extract](../user-guide/features/web-search.md) |
 | `web.provider_tier` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
