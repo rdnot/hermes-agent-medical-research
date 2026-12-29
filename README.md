@@ -204,8 +204,8 @@ Users only ever run `hermes update`. The two procedures below change the fork re
 
 1. Edit the four lines in the `web-local` block of `pyproject.toml`. patchright is transitive via
    `scrapling[fetchers]` and follows it.
-2. `hermes pm lock`. It enforces upstream's 14-day quarantine (`[tool.uv] exclude-newer`), so a
-   release younger than 14 days is refused: pick the newest version that locks.
+2. `hermes pm lock`. It enforces upstream's 3-day quarantine (`[tool.uv] exclude-newer`), so a
+   release younger than 3 days is refused: pick the newest version that locks.
 3. Commit `pyproject.toml` and `uv.lock` together and push `main`. Every machine's next
    `hermes update` installs the new versions; if the patchright revision changed, the first local
    `web_extract` downloads the matching Chromium by itself.

@@ -31,7 +31,7 @@ except ImportError:
 
 try:
     # Public API path: `scrapling.fetchers` lazy-exports AsyncStealthySession
-    # via its _LAZY_IMPORTS dict (verified on Scrapling 0.5). Prefer this over
+    # via its _LAZY_IMPORTS dict (verified on Scrapling 0.5.4). Prefer this over
     # the deep internal path `scrapling.engines._browsers._stealth` because the
     # latter is a private module (leading underscore) and may move between
     # Scrapling releases. Both paths resolve to the same class object.
@@ -59,7 +59,8 @@ except ImportError:
 from plugins.web.firecrawl.provider import _is_tool_gateway_ready, check_firecrawl_api_key
 from tools.debug_helpers import DebugSession
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, selection_exists
-from utils.url_safety import SSRFConnectionBlocked, async_is_safe_url, create_ssrf_safe_async_client
+from utils.url_safety import (
+    SSRFConnectionBlocked, _resolved_http_connect_ips, async_is_safe_url, create_ssrf_safe_async_client)
 from tools.website_policy import check_website_access
 from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _rescue_search
 from tools.web_tools_truncate import _effective_char_limit, _trim_results, _truncate_results, convert_base64_images_to_links
@@ -582,6 +583,28 @@ async def _guard_hop(url: str) -> None:
         raise _LocalFetchBlocked(url, blocked["message"], blocked)
 
 
+def _curl_pinned_dns(url: str) -> Optional[dict[Any, list[str]]]:
+    """curl options that make libcurl dial the addresses the SSRF filter just approved for *url*.
+
+    Without them libcurl resolves the name again: that lookup is unchecked (DNS rebinding), and since
+    curl_cffi 0.17 it uses c-ares, which on Windows times out on about 1 request in 12. A name that does
+    not resolve here (a proxy may own DNS) is left to curl."""
+    from urllib.parse import urlsplit
+    parsed = urlsplit(url)
+    host = parsed.hostname or ""
+    if not host or ":" in host:  # an IPv6 literal needs no lookup
+        return None
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        ips = _resolved_http_connect_ips(host, port, parsed.scheme)
+    except SSRFConnectionBlocked as e:
+        if isinstance(e.__cause__, OSError):
+            return None
+        raise _LocalFetchBlocked(url, _UNSAFE_HOP_MSG) from e
+    from curl_cffi import CurlOpt
+    return {CurlOpt.RESOLVE: [f"{host}:{port}:" + ",".join(f"[{ip}]" if ":" in ip else ip for ip in ips)]}
+
+
 async def _fetch_raw(url: str, timeout: int = 60) -> tuple[bytes, dict, int, str, str]:
     """
     Fetch URL bytes with tiered fallback strategy:
@@ -624,6 +647,7 @@ async def _fetch_raw(url: str, timeout: int = 60) -> tuple[bytes, dict, int, str
                 # followed here, not by curl, so each hop passes the SSRF + policy gates first.
                 resp = await asyncio.to_thread(
                     curl_requests.get, current, timeout=timeout, impersonate="chrome", allow_redirects=False,
+                    curl_options=await asyncio.to_thread(_curl_pinned_dns, current),
                 )
                 location = resp.headers.get("location") if 300 <= resp.status_code < 400 else None
                 if not location:
@@ -694,6 +718,9 @@ async def _fetch_raw(url: str, timeout: int = 60) -> tuple[bytes, dict, int, str
                     fetch_kwargs = dict(
                         url=url,
                         network_idle=False,
+                        # Scrapling 0.5.4 stops at DOMContentLoaded by default; content that scripts
+                        # add on the load event would be missing.
+                        load_dom=True,
                         timeout=fetch_timeout,
                     )
                     if _ncbi_has_content is not None:

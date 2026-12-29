@@ -288,8 +288,8 @@ modal = ["modal==1.7.0"]
 # the house rule; bump together with `hermes pm lock`. The Chromium build patchright
 # needs is a per-machine step: `python -m patchright install chromium`.
 web-local = [
-  "curl_cffi==0.16.3; sys_platform != 'android'",
-  "scrapling[fetchers]==0.5; sys_platform != 'android'",
+  "curl_cffi==0.17.1; sys_platform != 'android'",
+  "scrapling[fetchers]==0.5.4; sys_platform != 'android'",
   "trafilatura==2.3.1; sys_platform != 'android'",
   "pymupdf==1.28.2; sys_platform != 'android'",
 ]

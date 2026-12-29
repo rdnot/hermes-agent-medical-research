@@ -183,6 +183,93 @@ async def test_curl_tier_redirect_loop_escalates_to_next_tier(monkeypatch):
     assert (fetcher, status, body) == ("httpx", 200, b"<html>ok</html>")
 
 
+def _dns(monkeypatch, table):
+    import socket
+
+    from utils import url_safety
+
+    def resolve(hostname, port=None):
+        if hostname not in table:
+            raise socket.gaierror("no such host")
+        return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 0, "", (ip, port or 0))
+                for ip in table[hostname]]
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", resolve)
+
+
+def test_curl_tier_dials_only_vetted_addresses(monkeypatch):
+    CurlOpt = pytest.importorskip("curl_cffi").CurlOpt
+    _dns(monkeypatch, {"a.example": ["93.184.216.34", "2606:2800:220:1::1"], "rebind.example": ["127.0.0.1"]})
+    assert web_tools._curl_pinned_dns("https://a.example/x") == {
+        CurlOpt.RESOLVE: ["a.example:443:93.184.216.34,[2606:2800:220:1::1]"]}
+    assert web_tools._curl_pinned_dns("http://a.example:8080/x")[CurlOpt.RESOLVE][0].startswith("a.example:8080:")
+    # The name moved to a private address after the pre-flight check: final block, not another tier.
+    with pytest.raises(web_tools._LocalFetchBlocked):
+        web_tools._curl_pinned_dns("https://rebind.example/x")
+    # Unresolvable here (a proxy may own DNS) and literal addresses are left to curl.
+    assert web_tools._curl_pinned_dns("https://proxy-only.example/x") is None
+    assert web_tools._curl_pinned_dns("https://[2606:2800:220:1::1]/x") is None
+
+
+@pytest.mark.asyncio
+async def test_curl_tier_pins_every_redirect_hop(monkeypatch):
+    CurlOpt = pytest.importorskip("curl_cffi").CurlOpt
+    _dns(monkeypatch, {"a.example": ["93.184.216.34"], "b.example": ["93.184.216.35"]})
+    seen = []
+
+    class _Curl:
+        @staticmethod
+        def get(url, **kw):
+            seen.append((url, kw["curl_options"][CurlOpt.RESOLVE]))
+
+            class R:
+                status_code = 302 if "a.example" in url else 200
+                headers = {"location": "https://b.example/final"} if "a.example" in url else {}
+                content = b"<html><body>" + b"word " * 2000 + b"</body></html>"
+            return R()
+
+    async def _safe_hop(_url):
+        return None
+
+    monkeypatch.setattr(web_tools, "HAS_CURL_CPERF", True)
+    monkeypatch.setattr(web_tools, "curl_requests", _Curl, raising=False)
+    monkeypatch.setattr(web_tools, "_guard_hop", _safe_hop)
+    _b, _h, status, fetcher, final = await web_tools._fetch_raw("https://a.example/start", timeout=5)
+    assert (status, fetcher, final) == (200, "curl_cffi", "https://b.example/final")
+    assert seen == [("https://a.example/start", ["a.example:443:93.184.216.34"]),
+                    ("https://b.example/final", ["b.example:443:93.184.216.35"])]
+
+
+@pytest.mark.asyncio
+async def test_browser_tier_waits_for_the_load_event(monkeypatch):
+    """Scrapling 0.5.4 returns at DOMContentLoaded by default, which loses script-rendered content."""
+    seen = {}
+
+    class _Session:
+        def __init__(self, **_kw):
+            pass
+
+        async def start(self):
+            pass
+
+        async def close(self):
+            pass
+
+        async def fetch(self, **kw):
+            seen.update(kw)
+
+            class R:
+                status, headers, url = 200, {}, kw["url"]
+                body = b"<html><body>rendered</body></html>"
+            return R()
+
+    monkeypatch.setattr(web_tools, "HAS_CURL_CPERF", False)
+    monkeypatch.setattr(web_tools, "HAS_SCRAPLING", True)
+    monkeypatch.setattr(web_tools, "AsyncStealthySession", _Session, raising=False)
+    _b, _h, _s, fetcher, _f = await web_tools._fetch_raw("https://a.example/", timeout=5)
+    assert fetcher == "scrapling" and seen["load_dom"] is True
+
+
 @pytest.mark.asyncio
 async def test_redirect_loop_reaches_cloud_fallback_in_web_extract(local_mode, monkeypatch):
     monkeypatch.setattr(web_tools, "check_website_access", lambda url, config_path=None: None)
