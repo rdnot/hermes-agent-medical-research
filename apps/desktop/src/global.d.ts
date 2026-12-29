@@ -1176,6 +1176,8 @@ export interface DesktopUpdateStatus {
   channelSelectable?: boolean
   /** The latest release tag on a release-feed channel, e.g. `v0.18.0`. */
   latestTag?: string | null
+  /** GitHub release tag for patch-notes lookup when distinct from native latestTag (e.g. MSIX quad or vX.Y.Z+canary.*). */
+  releaseTag?: string | null
   /** Source stable: the release version the channel resolves to, e.g. `0.21.6`. */
   sourceVersion?: string
   /** Source stable: true when forward-only and proven newer than the release; null when forward-only
@@ -1302,8 +1304,9 @@ export interface HermesConnection {
   remoteIdentity?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
   remoteHermesVersion?: string
-  // An SSH connection's configured destination; `port` is absent for 22.
-  ssh?: { port?: null | number }
+  // An SSH connection's configured destination; `port` is absent for 22, and
+  // `remoteProfile` is the one remote agent it is pinned to, if any.
+  ssh?: { port?: null | number; remoteProfile?: null | string }
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   // 'profile': the profile's own saved override, which wins over the window's saved connection.
