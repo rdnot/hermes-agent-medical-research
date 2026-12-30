@@ -66,8 +66,9 @@ from tools.website_policy import check_website_access
 from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _rescue_search
 from tools.web_tools_truncate import _effective_char_limit, _trim_results, _truncate_results, convert_base64_images_to_links
 from tools.web_tools_extract import (
-    _dispatch_extract, _extract_safe_urls, _merge_in_order, _no_provider_error, _resolve_extract_provider, _result_entry,
-    _signal_empty_content, _strict_selection_error, _validate_extract_urls,
+    _CHALLENGE_PAGE_ERROR, _dispatch_extract, _extract_safe_urls, _mark_challenge_pages, _merge_in_order,
+    _no_provider_error, _resolve_extract_provider, _result_entry, _signal_empty_content, _strict_selection_error,
+    _validate_extract_urls,
 )
 
 logger = logging.getLogger(__name__)
@@ -1249,9 +1250,15 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
                         continue
                     local_result = await _fetch_and_process_locally(u, timeout=60)
                     if local_result is not None:
+                        # Local results never pass _dispatch_extract, so its anti-bot page check runs here. A
+                        # hit is a local failure like an HTTP 403 challenge: the cloud backend gets the URL,
+                        # and the entry's own error stands only when there is none.
+                        _mark_challenge_pages([local_result])
                         results[pos] = local_result
-                    else:
-                        failed_positions.append((pos, u))
+                        if local_result.get("error") != _CHALLENGE_PAGE_ERROR:
+                            continue
+                        logger.info("Local fetch of %s returned an anti-bot challenge page", u)
+                    failed_positions.append((pos, u))
 
                 # Phase 2: fallback to web.backend for failed URLs
                 if failed_positions:
@@ -1283,13 +1290,13 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
                         fallback_results = await _dispatch_extract(fb_provider, failed_urls, format)
                         # Back into their original positions. A provider may omit a URL it could not
                         # fetch; the merge names that failure instead of leaving a hole in the batch.
-                        done = {pos: res for pos, res in enumerate(results) if res is not None}
-                        results = _merge_in_order(
-                            len(safe_urls), done, [pos for pos, _ in failed_positions], failed_urls, fallback_results)
+                        retried = [pos for pos, _ in failed_positions]
+                        done = {pos: res for pos, res in enumerate(results) if pos not in retried}
+                        results = _merge_in_order(len(safe_urls), done, retried, failed_urls, fallback_results)
                     else:
                         # No extract-capable fallback available
                         for pos, u in failed_positions:
-                            results[pos] = {
+                            results[pos] = results[pos] or {
                                 "url": u, "title": "", "content": "",
                                 "error": "Local fetch failed — all local fetchers exhausted and no extract-capable cloud backend available. Set web.backend or web.extract_backend to firecrawl, keenable, exa, or parallel.",
                             }
