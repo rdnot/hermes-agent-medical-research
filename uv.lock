@@ -2590,6 +2590,7 @@ web = [
 web-local = [
     { name = "curl-cffi", marker = "sys_platform != 'android'" },
     { name = "pymupdf", marker = "sys_platform != 'android'" },
+    { name = "pypdf", marker = "sys_platform != 'android'" },
     { name = "scrapling", extra = ["fetchers"], marker = "sys_platform != 'android'" },
     { name = "trafilatura", marker = "sys_platform != 'android'" },
 ]
@@ -2730,6 +2731,7 @@ requires-dist = [
     { name = "pymupdf", marker = "sys_platform != 'android' and extra == 'web-local'", specifier = "==1.28.2" },
     { name = "pyopen-wakeword", marker = "(platform_machine != 'ARM64' and platform_machine != 'x86_64' and extra == 'wake') or (platform_machine == 'ARM64' and sys_platform == 'darwin' and extra == 'wake') or (platform_machine == 'x86_64' and sys_platform == 'win32' and extra == 'wake') or (sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'wake')", specifier = "==1.1.0" },
     { name = "pyopen-wakeword", marker = "(platform_machine != 'ARM64' and platform_machine != 'x86_64' and extra == 'wake-openwakeword') or (platform_machine == 'ARM64' and sys_platform == 'darwin' and extra == 'wake-openwakeword') or (platform_machine == 'x86_64' and sys_platform == 'win32' and extra == 'wake-openwakeword') or (sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'wake-openwakeword')", specifier = "==1.1.0" },
+    { name = "pypdf", marker = "sys_platform != 'android' and extra == 'web-local'", specifier = "==7.2.0" },
     { name = "pypdf", marker = "extra == 'documents'", specifier = "==7.2.0" },
     { name = "pypdfium2", marker = "extra == 'documents-pdf'", specifier = "==5.15.2" },
     { name = "pypinyin", marker = "extra == 'wake'", specifier = "==0.55.0" },

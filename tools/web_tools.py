@@ -322,10 +322,9 @@ _debug = DebugSession("web_tools", env_var="WEB_TOOLS_DEBUG")
 # Order: curl_cffi (fast, no browser) → Scrapling (JS/Cloudflare) → httpx (last resort)
 
 def _extract_pdf_text(pdf_data: bytes) -> str:
-    """Extract text from PDF using PyMuPDF."""
+    """Page-delimited text of a PDF: PyMuPDF, or pypdf where PyMuPDF cannot load."""
     if not HAS_PYMUPDF:
-        from tools.web_tools_local_deps import package_problem
-        raise ImportError(package_problem("HAS_PYMUPDF"))
+        return _extract_pdf_text_pypdf(pdf_data)
     doc = fitz.open(stream=pdf_data, filetype="pdf")
     text_lines = []
     for page_num in range(len(doc)):
@@ -334,6 +333,20 @@ def _extract_pdf_text(pdf_data: bytes) -> str:
         text_lines.append(f"--- Page {page_num + 1} ---\n{text}")
     doc.close()
     return "\n".join(text_lines)
+
+
+def _extract_pdf_text_pypdf(pdf_data: bytes) -> str:
+    """The same output from pypdf. Pure Python: it needs no Visual C++ runtime, which a clean Windows
+    lacks and PyMuPDF requires, but takes about 10 s for a 250-page guideline instead of 1 s."""
+    import io
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:
+        from tools.web_tools_local_deps import package_problem
+        raise ImportError(package_problem("HAS_PYMUPDF")) from exc
+    pages = PdfReader(io.BytesIO(pdf_data)).pages
+    logger.info("PyMuPDF is unavailable; reading a %d-page PDF with pypdf", len(pages))
+    return "\n".join(f"--- Page {number} ---\n{page.extract_text() or ''}" for number, page in enumerate(pages, 1))
 
 
 def _is_content_sufficient(content_bytes: bytes, url: str) -> bool:
@@ -891,7 +904,10 @@ async def _fetch_and_process_locally(url: str, timeout: int = 60) -> Optional[di
     # Handle PDF
     if "application/pdf" in content_type or url.lower().endswith(".pdf"):
         try:
-            text = _extract_pdf_text(content_bytes)
+            # pypdf is slow enough on a long guideline to stall the event loop; PyMuPDF is fast and not
+            # safe to use from several threads, so it stays on this one.
+            text = (_extract_pdf_text(content_bytes) if HAS_PYMUPDF
+                    else await asyncio.to_thread(_extract_pdf_text, content_bytes))
             return {
                 "url": url,
                 "title": f"PDF: {url.split('/')[-1]}",

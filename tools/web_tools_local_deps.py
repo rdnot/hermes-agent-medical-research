@@ -1,7 +1,8 @@
 """Fork: on-demand provisioning for web_extract's ``local`` backend.
 
 The tiered local fetcher (tools/web_tools.py) needs the ``web-local`` extra (curl_cffi, Scrapling
-with its [fetchers] browser stack, trafilatura, PyMuPDF) plus the Chromium build patchright pins.
+with its [fetchers] browser stack, trafilatura, PyMuPDF and its pure-Python stand-in pypdf) plus
+the Chromium build patchright pins.
 Neither is a core dependency, so a fresh checkout has none of it and a PM venv rebuild (every
 ``hermes update`` whose uv.lock changed) drops anything pip-installed by hand.
 
@@ -10,8 +11,9 @@ Both are provisioned here the first time ``extract_backend: local`` is used in a
 * the extra goes through ``pm.extras.ensure_import`` — PM syncs the venv with the extra
   enabled and records it in its ledger, so every later generation rebuild keeps it (the same
   path the firecrawl / parallel providers use for their SDKs). The packages are then imported
-  one by one: PM installs all four or none, so a single bad one is installed but cannot load
-  (PyMuPDF on a clean Windows without the Visual C++ runtime), and must not disable the rest;
+  one by one: PM installs all of them or none, so a single bad one is installed but cannot load
+  (PyMuPDF on a clean Windows without the Visual C++ runtime), and must not disable the rest.
+  PDFs then go through pypdf;
 * Chromium goes through patchright's own installer into playwright's browser root, which lives
   outside the venv, so it survives rebuilds. Under PM that root is PM's tool store itself (PM's
   chromium package exports ``PLAYWRIGHT_BROWSERS_PATH`` = the store), so the installer runs with
@@ -23,6 +25,7 @@ working and the fix, and the fetcher degrades to whatever tiers are importable (
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
@@ -81,7 +84,7 @@ _PACKAGES = {
     "HAS_SCRAPLING": _Package("Scrapling", "scrapling", _load_scrapling,
                               "JavaScript, Cloudflare and PubMed/PMC pages may fail"),
     "HAS_PYMUPDF": _Package("PyMuPDF", "pymupdf", _load_pymupdf,
-                            "PDF links cannot be read, web pages are not affected"),
+                            "PDF links cannot be read"),
     "HAS_TRAFILATURA": _Package("trafilatura", "trafilatura", _load_trafilatura,
                                 "page text keeps menus, CSS and scripts"),
 }
@@ -104,6 +107,17 @@ def _bind(flags: Iterable[str], target_globals: dict[str, Any]) -> dict[str, Exc
     return failures
 
 
+def _pypdf_reads_pdfs(flag: str) -> bool:
+    """PyMuPDF is out but nothing is lost: tools/web_tools.py reads PDFs with pypdf instead."""
+    return flag == "HAS_PYMUPDF" and importlib.util.find_spec("pypdf") is not None
+
+
+def _effect(flag: str) -> str:
+    if _pypdf_reads_pdfs(flag):
+        return "PDF links are read with pypdf instead (same text, slower on long files)"
+    return _PACKAGES[flag].without_it
+
+
 def _absent(flag: str, exc: Exception) -> bool:
     """Not installed at all, as opposed to installed but failing to load."""
     return isinstance(exc, ModuleNotFoundError) and (exc.name or "").partition(".")[0] == _PACKAGES[flag].module
@@ -118,7 +132,9 @@ def _vc_runtime_missing() -> bool:
     return False
 
 
-def _load_fix(exc: Exception) -> str:
+def _load_fix(flag: str, exc: Exception) -> str:
+    if flag == "HAS_PYMUPDF" and not _pypdf_reads_pdfs(flag):
+        return f"{_install_fix()}. It adds the pypdf reader, which replaces PyMuPDF"
     if sys.platform == "win32" and "DLL load failed" in str(exc):
         cause = ("this Windows has no Microsoft Visual C++ runtime (msvcp140.dll)" if _vc_runtime_missing()
                  else "the usual cause is an outdated Microsoft Visual C++ runtime")
@@ -141,11 +157,13 @@ def describe_failures(failures: dict[str, Exception], install_error: Optional[Ex
         packages = [_PACKAGES[flag] for flag in absent]
         reason = f" ({getattr(install_error, 'cause', install_error)})" if install_error else ""
         parts.append(f"{', '.join(p.label for p in packages)} not available{reason}. "
-                     f"Effect: {'; '.join(p.without_it for p in packages)}. Fix: {_install_fix()}.")
+                     f"Effect: {'; '.join(_effect(flag) for flag in absent)}. Fix: {_install_fix()}.")
     for flag, exc in failures.items():
         if flag not in absent:
             parts.append(f"{_PACKAGES[flag].label} is installed but fails to load ({str(exc).rstrip('.')}). "
-                         f"Effect: {_PACKAGES[flag].without_it}. Fix: {_load_fix(exc)}.")
+                         f"Effect: {_effect(flag)}. "
+                         f"{'No action needed; optional fix' if _pypdf_reads_pdfs(flag) else 'Fix'}: "
+                         f"{_load_fix(flag, exc)}.")
     return " ".join(parts)
 
 

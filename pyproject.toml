@@ -284,7 +284,9 @@ modal = ["modal==1.7.0"]
 # Fork (medical-research): local tiered fetcher for web_extract's "local" backend
 # (tools/web_tools.py): curl_cffi (Chrome TLS impersonation), Scrapling + its
 # [fetchers] browser stack (stealth Chromium for JS/Cloudflare/PubMed pages),
-# trafilatura (HTML -> text) and PyMuPDF (PDF -> text). Not upstream deps: without
+# trafilatura (HTML -> text) and PyMuPDF (PDF -> text), with pure-Python pypdf (the
+# `documents` pin) for machines where PyMuPDF cannot load (a clean Windows has no
+# Visual C++ runtime). Not upstream deps: without
 # this extra the fetcher degrades silently to httpx-only. Installed on demand by
 # PM (lazy_ensure in web_tools) the first time extract_backend=local is used, and
 # recorded in the PM ledger so every later venv rebuild keeps it. Exact-pinned per
@@ -295,6 +297,7 @@ web-local = [
   "scrapling[fetchers]==0.5.4; sys_platform != 'android'",
   "trafilatura==2.3.1; sys_platform != 'android'",
   "pymupdf==1.28.2; sys_platform != 'android'",
+  "pypdf==7.2.0; sys_platform != 'android'",
 ]
 daytona = ["daytona==0.225.0"]
 vercel = ["vercel==0.7.2"]

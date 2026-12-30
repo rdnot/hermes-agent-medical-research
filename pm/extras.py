@@ -25,7 +25,7 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "parallel-web": "parallel",
     "ddgs": "ddgs",
     # Fork (medical-research): local tiered fetcher for web_extract (tools/web_tools_local_deps.py).
-    "web-local": ("curl_cffi", "scrapling", "trafilatura", "pymupdf"),
+    "web-local": ("curl_cffi", "scrapling", "trafilatura", "pymupdf", "pypdf"),
     "otlp": "opentelemetry.sdk",
     "mistral": "mistralai",
     "edge-tts": "edge_tts",

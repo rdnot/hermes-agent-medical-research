@@ -32,12 +32,12 @@
 
 ### Web Tools (`tools/web_tools.py`)
 - **Tiered Local Fetcher**: curl_cffi (Chrome TLS) → Scrapling (JS/Cloudflare) → httpx fallback
-- **`web-local` extra, installed on first use**: the fetcher stack (curl_cffi, scrapling[fetchers], trafilatura, PyMuPDF) is a pinned extra in `pyproject.toml` / `uv.lock`. The first `web_extract` with `extract_backend: local` installs it through PM (`tools/web_tools_local_deps.py`), which records it in PM's ledger so every later `hermes update` rebuild keeps it, then downloads the Chromium build patchright pins. No manual `pip install` and nothing to redo after updates
+- **`web-local` extra, installed on first use**: the fetcher stack (curl_cffi, scrapling[fetchers], trafilatura, PyMuPDF, pypdf) is a pinned extra in `pyproject.toml` / `uv.lock`. The first `web_extract` with `extract_backend: local` installs it through PM (`tools/web_tools_local_deps.py`), which records it in PM's ledger so every later `hermes update` rebuild keeps it, then downloads the Chromium build patchright pins. No manual `pip install` and nothing to redo after updates
 - **Same gates as the cloud providers**: the website blocklist (`website_policy`) runs before any local fetch, and every redirect hop is re-checked against the SSRF filter and the blocklist (curl_cffi follows redirects one guarded hop at a time, httpx uses upstream's SSRF-safe client, Scrapling's landing URL is re-checked). A blocked hop is a per-URL error, never a cloud-fallback candidate
 - **`web.extract_backend: local`**: Bypass cloud APIs entirely for extraction
 - **Per-capability backend split**: Fork adds `local` as extract backend with smart fallback
 - **SearXNG**: Upstream native support for `web.search_backend: searxng` (set `SEARXNG_URL` in env)
-- **PDF & HTML**: PyMuPDF for PDFs, trafilatura for HTML-to-text
+- **PDF & HTML**: PyMuPDF for PDFs (pypdf where PyMuPDF cannot load), trafilatura for HTML-to-text
 - **No LLM summarization** — upstream removed it entirely (Jun 2026). The fork's prior "disable for 5K–500K" patch is now obsolete; the entire `process_content_with_llm` → `_call_summarizer_llm` → `_process_large_content_chunked` chain and `auxiliary_client` import were deleted. Content is **never** sent to an LLM for summarization at any size.
 - **Deterministic truncation replaces summarization**: Upstream's `_truncate_with_footer()` does a head+tail cut on a markdown line boundary with an explicit footer (full text stored to `cache/web/`, footer tells the model the `read_file` offset for the omitted middle). Zero model involvement.
 - **Extract char_limit = 400,000** (fork raised from upstream's 15,000) — medical articles (20K–80K chars) are returned **whole**, not truncated to 15K. Only pages >400K get head+tail truncation.
@@ -194,7 +194,7 @@ first call downloads the right one.
 | Installed by | PM, on first use of `extract_backend: local` (`tools/web_tools_local_deps.py`), or `hermes pm install venv --extra web-local` |
 | Survives `hermes update` | Yes: PM records the extra in its ledger and includes it in every venv rebuild |
 | Chromium | patchright's pinned revision, downloaded on first use into playwright's cache (outside the venv and PM's store, so it survives rebuilds and `pm gc`) |
-| PyMuPDF on a clean Windows | Needs Microsoft's Visual C++ runtime (`msvcp140.dll`), which the wheel does not ship. Without it PyMuPDF is installed but cannot load, so only PDF links fail. Install [vc_redist.x64.exe](https://aka.ms/vc14/vc_redist.x64.exe), then run `hermes gateway restart` (reopening the chat can reattach to the old process); reinstalling `web-local` does not help |
+| PDFs on a clean Windows | PyMuPDF needs Microsoft's Visual C++ runtime (`msvcp140.dll`), which the wheel does not ship. Without it PDFs are read with pypdf (pure Python, part of `web-local`): same text, but about 10 s instead of 1 s for a 250-page guideline. Optional, for speed: install [vc_redist.x64.exe](https://aka.ms/vc14/vc_redist.x64.exe), then run `hermes gateway restart` (reopening the chat can reattach to the old process) |
 | Auto-upgrades from PyPI | **No.** Versions move only when the fork bumps them (below). `hermes update` installs exactly what the fork's lock says |
 
 ### For the fork maintainer (not needed by users of the fork)
@@ -203,7 +203,7 @@ Users only ever run `hermes update`. The two procedures below change the fork re
 
 **Bumping the fork pins** (do it in a clone, never the live checkout):
 
-1. Edit the four lines in the `web-local` block of `pyproject.toml`. patchright is transitive via
+1. Edit the five lines in the `web-local` block of `pyproject.toml`. patchright is transitive via
    `scrapling[fetchers]` and follows it.
 2. `hermes pm lock`. It enforces upstream's 3-day quarantine (`[tool.uv] exclude-newer`), so a
    release younger than 3 days is refused: pick the newest version that locks.
@@ -212,7 +212,7 @@ Users only ever run `hermes update`. The two procedures below change the fork re
    `web_extract` downloads the matching Chromium by itself.
 
 **Upstream merges will conflict on `uv.lock`.** Resolve mechanically: take upstream's `uv.lock`,
-keep the fork's `pyproject.toml` (it carries the extra), run `hermes pm lock`, verify the four
+keep the fork's `pyproject.toml` (it carries the extra), run `hermes pm lock`, verify the five
 packages are back in the lock (`grep -c 'name = "scrapling"' uv.lock`), commit.
 
 ---

@@ -7,8 +7,10 @@ the browser cache, and never twice in one process.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
+import threading
 import types
 
 import pytest
@@ -98,6 +100,7 @@ def test_pymupdf_without_the_vc_runtime_keeps_the_other_fetchers_and_names_the_f
     monkeypatch.setattr(deps, "_stack_checked", False)
     monkeypatch.setattr(deps.sys, "platform", "win32")
     monkeypatch.setattr(deps, "_vc_runtime_missing", lambda: runtime_missing)
+    monkeypatch.setattr(deps, "_pypdf_reads_pdfs", lambda flag: flag == "HAS_PYMUPDF")
     _fake_stack(monkeypatch)
     _cannot_load(monkeypatch, "HAS_PYMUPDF", ImportError(f"{DLL_ERROR}."))
     from pm import extras
@@ -108,7 +111,8 @@ def test_pymupdf_without_the_vc_runtime_keeps_the_other_fetchers_and_names_the_f
     assert {flag for flag in deps.STACK_FLAGS if not ns[flag]} == {"HAS_PYMUPDF"}
     message = _warning(caplog)
     assert "3 of 4" in message and "PyMuPDF is installed but fails to load" in message and DLL_ERROR in message
-    assert "PDF" in message and deps.VC_REDIST_URL in message
+    assert "PDF links are read with pypdf instead" in message, "nothing is lost, so do not send the user off to fix it"
+    assert "No action needed; optional fix" in message and deps.VC_REDIST_URL in message
     assert "hermes gateway restart" in message, "the tools run in the gateway, not in the chat window"
     assert ("has no Microsoft Visual C++ runtime" in message) is runtime_missing
     assert deps.MANUAL_HINT not in message, "reinstalling an installed extra fixes nothing"
@@ -137,15 +141,69 @@ def test_finished_install_that_needs_a_restart_does_not_ask_for_another_install(
     assert f"Fix: {deps.RESTART}" in message and deps.MANUAL_HINT not in message
 
 
-def test_pdf_error_gives_the_real_cause_instead_of_a_pip_command(monkeypatch):
+def _pdf(*pages):
+    """A minimal PDF with one line of text per page."""
+    kids = " ".join(f"{4 + 2 * i} 0 R" for i in range(len(pages)))
+    objects = ["<< /Type /Catalog /Pages 2 0 R >>", f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>",
+               "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    for i, text in enumerate(pages):
+        stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET"
+        objects += [f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {5 + 2 * i} 0 R "
+                    "/Resources << /Font << /F1 3 0 R >> >> >>",
+                    f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream"]
+    out, offsets = "%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n{body}\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n" + "".join(f"{o:010d} 00000 n \n" for o in offsets)
+    return (out + f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").encode("latin-1")
+
+
+@pytest.mark.parametrize("reader", ["pymupdf", "pypdf"])
+def test_pdf_link_is_read_with_either_reader(monkeypatch, reader):
+    """Without a loadable PyMuPDF the same page-delimited text comes from pypdf, off the event loop."""
     from tools import web_tools
+    pytest.importorskip(reader)
+    monkeypatch.setattr(web_tools, "HAS_PYMUPDF", reader == "pymupdf")
+    if reader == "pymupdf":
+        monkeypatch.setitem(sys.modules, "pypdf", None)
+    else:
+        monkeypatch.setattr(web_tools, "fitz", None, raising=False)
+    url, threads = "https://example.org/guideline.pdf", []
+    real = web_tools._extract_pdf_text
+
+    async def _raw(_url, _timeout=60):
+        return _pdf("Sepsis bundle", "Lactate"), {"content-type": "application/pdf"}, 200, "curl_cffi", url
+
+    monkeypatch.setattr(web_tools, "_fetch_raw", _raw)
+    monkeypatch.setattr(web_tools, "_extract_pdf_text",
+                        lambda data: threads.append(threading.current_thread()) or real(data))
+    result = asyncio.run(web_tools._fetch_and_process_locally(url))
+    assert "error" not in result
+    assert result["content"].split() == "--- Page 1 --- Sepsis bundle --- Page 2 --- Lactate".split()
+    assert (threads == [threading.main_thread()]) is (reader == "pymupdf")
+
+
+def test_pdf_error_without_any_reader_names_the_install_that_adds_one(monkeypatch):
+    from tools import web_tools
+    from pm import environments_adopt
+    monkeypatch.setattr(environments_adopt, "_restart_pending", None)
     monkeypatch.setattr(web_tools, "HAS_PYMUPDF", False)
+    monkeypatch.setitem(sys.modules, "pypdf", None)
     monkeypatch.setattr(deps.sys, "platform", "win32")
-    monkeypatch.setattr(deps, "_vc_runtime_missing", lambda: True)
-    _cannot_load(monkeypatch, "HAS_PYMUPDF", ImportError(f"{DLL_ERROR}."))
+    _cannot_load(monkeypatch, "HAS_PYMUPDF", ImportError(DLL_ERROR))
     with pytest.raises(ImportError) as caught:
         web_tools._extract_pdf_text(b"%PDF-1.4")
-    assert deps.VC_REDIST_URL in str(caught.value) and "pip install" not in str(caught.value)
+    message = str(caught.value)
+    assert "PDF links cannot be read" in message and deps.MANUAL_HINT in message and "pypdf" in message
+    assert "pip install" not in message and "No action needed" not in message
+
+
+def test_an_install_without_pypdf_is_completed_on_first_use():
+    """pypdf is part of what proves the extra: an environment from before it was added gets it."""
+    from pm import extras
+    assert "pypdf" in extras.ANCHORS[deps.EXTRA]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows DLL loader")
