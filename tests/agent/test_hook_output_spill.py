@@ -49,7 +49,7 @@ class SpillIfOversizedTests(unittest.TestCase):
         """The sweep keeps a file for as long as message text names it: it must read the name out of ours."""
         from session_rules.media import spillover_names_in_text
         from tools.results import get_spillover_dir
-        text = "HEAD" + "x" * 200_000 + "TAIL"
+        text = "HEAD" + "x" * (2 * hos.DEFAULT_MAX_CHARS) + "TAIL"  # FORK: relative to the cap (200K upstream)
         shown = hos.spill_injected(text, source="script output")
         (name,) = spillover_names_in_text(shown)
         path = get_spillover_dir() / name
