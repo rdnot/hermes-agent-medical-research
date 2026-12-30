@@ -193,7 +193,9 @@ first call downloads the right one.
 | Locked in | `uv.lock` (regenerated with `hermes pm lock`; never hand-edited) |
 | Installed by | PM, on first use of `extract_backend: local` (`tools/web_tools_local_deps.py`), or `hermes pm install venv --extra web-local` |
 | Survives `hermes update` | Yes: PM records the extra in its ledger and includes it in every venv rebuild |
-| Chromium | patchright's pinned revision, downloaded on first use into playwright's cache (outside the venv and PM's store, so it survives rebuilds and `pm gc`) |
+| Chromium | patchright's pinned revision, downloaded on first use into playwright's cache (outside the venv and PM's store, so it survives rebuilds and `pm gc`). A complete build in PM's store or `PLAYWRIGHT_BROWSERS_PATH` is used from there, however Hermes was started |
+| Chromium on a Windows VM | patchright's installer runs on Node.js, which aborts when the VM's clock steps backwards (`new_time >= loop->time`, [libuv #1633](https://github.com/libuv/libuv/issues/1633)). Hermes then downloads the same build without Node |
+| Which fetcher was used | `agent.log` has one line per URL: `Local fetch of <url>: curl_cffi HTTP 403, then Scrapling HTTP 200 (9.9s)` |
 | PDFs on a clean Windows | PyMuPDF needs Microsoft's Visual C++ runtime (`msvcp140.dll`), which the wheel does not ship. Without it PDFs are read with pypdf (pure Python, part of `web-local`): same text, but about 10 s instead of 1 s for a 250-page guideline. Optional, for speed: install [vc_redist.x64.exe](https://aka.ms/vc14/vc_redist.x64.exe), then run `hermes gateway restart` (reopening the chat can reattach to the old process) |
 | Auto-upgrades from PyPI | **No.** Versions move only when the fork bumps them (below). `hermes update` installs exactly what the fork's lock says |
 
