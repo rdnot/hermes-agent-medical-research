@@ -1,11 +1,13 @@
 """First-use provisioning of the ``web-local`` extra and its Chromium build (fork).
 
 Contracts: the extra is installed through PM at most once per process and rebinds the fetcher's
-module names; the Chromium download runs only when the revision patchright pins is absent from
+module names; one package that cannot load never disables the others, and the warning names it, the
+cause, what is lost and a fix that applies to that cause; the Chromium download runs only when the revision patchright pins is absent from
 the browser cache, and never twice in one process.
 """
 from __future__ import annotations
 
+import logging
 import sys
 import types
 
@@ -42,8 +44,32 @@ def test_stack_install_runs_once_and_rebinds_the_fetcher_namespace(monkeypatch):
     assert deps.ensure_local_fetcher_stack(ns) is True
 
 
-def test_stack_install_failure_is_reported_once_then_degrades(monkeypatch):
+def _cannot_load(monkeypatch, flag, error):
+    """The package of *flag* raises *error* on import, as an installed package with a bad DLL does."""
+    def _raise():
+        raise error
+    monkeypatch.setitem(deps._PACKAGES, flag, deps._PACKAGES[flag]._replace(load=_raise))
+
+
+def _nothing_installed(monkeypatch):
+    names = {package.module for package in deps._PACKAGES.values()}
+    for loaded in [m for m in sys.modules if m.partition(".")[0] in names]:
+        monkeypatch.delitem(sys.modules, loaded)  # a cached submodule would still import
+    for name in names:
+        monkeypatch.setitem(sys.modules, name, None)  # import raises ModuleNotFoundError(name=name)
+
+
+def _warning(caplog):
+    [record] = [r for r in caplog.records if r.name == "tools.web_tools" and r.levelno == logging.WARNING]
+    return record.getMessage()
+
+
+DLL_ERROR = "DLL load failed while importing _extra: The specified module could not be found"
+
+
+def test_stack_install_failure_is_reported_once_then_degrades(monkeypatch, caplog):
     monkeypatch.setattr(deps, "_stack_checked", False)
+    _nothing_installed(monkeypatch)
     from pm import extras
     calls = []
 
@@ -57,6 +83,79 @@ def test_stack_install_failure_is_reported_once_then_degrades(monkeypatch):
     assert deps.ensure_local_fetcher_stack(ns) is False
     assert calls == [deps.EXTRA], "a declined/failed install must not re-prompt in the same process"
     assert not any(ns[flag] for flag in deps.STACK_FLAGS)
+    message = _warning(caplog)
+    assert "0 of 4" in message and "declined" in message and deps.MANUAL_HINT in message
+    assert "fails to load" not in message
+
+
+@pytest.mark.parametrize("bound_at_import", [True, False], ids=["later-session", "installing-session"])
+@pytest.mark.parametrize("runtime_missing", [True, False])
+def test_pymupdf_without_the_vc_runtime_keeps_the_other_fetchers_and_names_the_fix(
+        monkeypatch, caplog, bound_at_import, runtime_missing):
+    """A clean Windows has no msvcp140.dll: PyMuPDF is installed but cannot load. Telling the user to
+    reinstall the extra is wrong (it is installed), and the session that has just installed it must
+    still get curl_cffi, Scrapling and trafilatura."""
+    monkeypatch.setattr(deps, "_stack_checked", False)
+    monkeypatch.setattr(deps.sys, "platform", "win32")
+    monkeypatch.setattr(deps, "_vc_runtime_missing", lambda: runtime_missing)
+    _fake_stack(monkeypatch)
+    _cannot_load(monkeypatch, "HAS_PYMUPDF", ImportError(f"{DLL_ERROR}."))
+    from pm import extras
+    monkeypatch.setattr(extras, "ensure_import", lambda extra: None)
+    ns = {flag: bound_at_import and flag != "HAS_PYMUPDF" for flag in deps.STACK_FLAGS}
+
+    assert deps.ensure_local_fetcher_stack(ns) is False
+    assert {flag for flag in deps.STACK_FLAGS if not ns[flag]} == {"HAS_PYMUPDF"}
+    message = _warning(caplog)
+    assert "3 of 4" in message and "PyMuPDF is installed but fails to load" in message and DLL_ERROR in message
+    assert "PDF" in message and deps.VC_REDIST_URL in message
+    assert "hermes gateway restart" in message, "the tools run in the gateway, not in the chat window"
+    assert ("has no Microsoft Visual C++ runtime" in message) is runtime_missing
+    assert deps.MANUAL_HINT not in message, "reinstalling an installed extra fixes nothing"
+
+
+def test_import_error_of_a_dependency_is_not_reported_as_a_missing_package(monkeypatch):
+    error = ModuleNotFoundError("No module named 'playwright'", name="playwright")
+    message = deps.describe_failures({"HAS_SCRAPLING": error})
+    assert "Scrapling is installed but fails to load (No module named 'playwright')" in message
+    assert deps.VC_REDIST_URL not in message and deps.MANUAL_HINT not in message
+
+
+def test_finished_install_that_needs_a_restart_does_not_ask_for_another_install(monkeypatch, caplog):
+    monkeypatch.setattr(deps, "_stack_checked", False)
+    _nothing_installed(monkeypatch)
+    from pm import InstallError, environments_adopt, extras
+
+    def _restart(extra):
+        environments_adopt.note_restart_pending(f"{extra} installed (newer generation)")
+        raise InstallError("venv", f"{extra} installed; restart Hermes to activate it (newer generation)")
+
+    monkeypatch.setattr(environments_adopt, "_restart_pending", None)
+    monkeypatch.setattr(extras, "ensure_import", _restart)
+    assert deps.ensure_local_fetcher_stack({flag: False for flag in deps.STACK_FLAGS}) is False
+    message = _warning(caplog)
+    assert f"Fix: {deps.RESTART}" in message and deps.MANUAL_HINT not in message
+
+
+def test_pdf_error_gives_the_real_cause_instead_of_a_pip_command(monkeypatch):
+    from tools import web_tools
+    monkeypatch.setattr(web_tools, "HAS_PYMUPDF", False)
+    monkeypatch.setattr(deps.sys, "platform", "win32")
+    monkeypatch.setattr(deps, "_vc_runtime_missing", lambda: True)
+    _cannot_load(monkeypatch, "HAS_PYMUPDF", ImportError(f"{DLL_ERROR}."))
+    with pytest.raises(ImportError) as caught:
+        web_tools._extract_pdf_text(b"%PDF-1.4")
+    assert deps.VC_REDIST_URL in str(caught.value) and "pip install" not in str(caught.value)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows DLL loader")
+def test_vc_runtime_probe_reads_the_windows_loader(monkeypatch):
+    import ctypes
+    real = ctypes.WinDLL
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name: real("kernel32.dll"))
+    assert deps._vc_runtime_missing() is False
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name: real("msvcp140-not-on-this-pc.dll"))
+    assert deps._vc_runtime_missing() is True
 
 
 def test_chromium_download_only_when_pinned_revision_is_missing(monkeypatch, tmp_path):

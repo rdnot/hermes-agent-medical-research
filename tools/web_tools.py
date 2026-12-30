@@ -324,7 +324,8 @@ _debug = DebugSession("web_tools", env_var="WEB_TOOLS_DEBUG")
 def _extract_pdf_text(pdf_data: bytes) -> str:
     """Extract text from PDF using PyMuPDF."""
     if not HAS_PYMUPDF:
-        raise ImportError("PyMuPDF not installed. Install with: pip install PyMuPDF")
+        from tools.web_tools_local_deps import package_problem
+        raise ImportError(package_problem("HAS_PYMUPDF"))
     doc = fitz.open(stream=pdf_data, filetype="pdf")
     text_lines = []
     for page_num in range(len(doc)):

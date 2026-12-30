@@ -194,6 +194,7 @@ first call downloads the right one.
 | Installed by | PM, on first use of `extract_backend: local` (`tools/web_tools_local_deps.py`), or `hermes pm install venv --extra web-local` |
 | Survives `hermes update` | Yes: PM records the extra in its ledger and includes it in every venv rebuild |
 | Chromium | patchright's pinned revision, downloaded on first use into playwright's cache (outside the venv and PM's store, so it survives rebuilds and `pm gc`) |
+| PyMuPDF on a clean Windows | Needs Microsoft's Visual C++ runtime (`msvcp140.dll`), which the wheel does not ship. Without it PyMuPDF is installed but cannot load, so only PDF links fail. Install [vc_redist.x64.exe](https://aka.ms/vc14/vc_redist.x64.exe), then run `hermes gateway restart` (reopening the chat can reattach to the old process); reinstalling `web-local` does not help |
 | Auto-upgrades from PyPI | **No.** Versions move only when the fork bumps them (below). `hermes update` installs exactly what the fork's lock says |
 
 ### For the fork maintainer (not needed by users of the fork)

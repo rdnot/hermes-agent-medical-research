@@ -7,17 +7,19 @@ Neither is a core dependency, so a fresh checkout has none of it and a PM venv r
 
 Both are provisioned here the first time ``extract_backend: local`` is used in a process:
 
-* the extra goes through ``pm.extras.ensure_and_bind`` — PM syncs the venv with the extra
+* the extra goes through ``pm.extras.ensure_import`` — PM syncs the venv with the extra
   enabled and records it in its ledger, so every later generation rebuild keeps it (the same
-  path the firecrawl / parallel providers use for their SDKs);
+  path the firecrawl / parallel providers use for their SDKs). The packages are then imported
+  one by one: PM installs all four or none, so a single bad one is installed but cannot load
+  (PyMuPDF on a clean Windows without the Visual C++ runtime), and must not disable the rest;
 * Chromium goes through patchright's own installer into playwright's browser root, which lives
   outside the venv, so it survives rebuilds. Under PM that root is PM's tool store itself (PM's
   chromium package exports ``PLAYWRIGHT_BROWSERS_PATH`` = the store), so the installer runs with
   ``PLAYWRIGHT_SKIP_BROWSER_GC=1``: playwright's post-install GC deletes every ``ffmpeg-*`` /
   ``chromium-*`` / ``winldd-*`` dir it does not own, which includes PM's ``ffmpeg-<ver>-<target>``.
 
-Each step runs once per process; a failure logs the manual command and the fetcher degrades
-to whatever tiers are importable (httpx at minimum).
+Each step runs once per process; a failure logs which package is affected, why, what stops
+working and the fix, and the fetcher degrades to whatever tiers are importable (httpx at minimum).
 """
 from __future__ import annotations
 
@@ -28,13 +30,16 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 logger = logging.getLogger("tools.web_tools")
 
 EXTRA = "web-local"
-STACK_FLAGS = ("HAS_CURL_CPERF", "HAS_SCRAPLING", "HAS_PYMUPDF", "HAS_TRAFILATURA")
 MANUAL_HINT = "hermes pm install venv --extra web-local"
+# Microsoft's permalink; the x64 package also carries the ARM64 binaries.
+VC_REDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe"
+# Tools run in the gateway process, which outlives the chat window: reopening the TUI reattaches to it.
+RESTART = "run `hermes gateway restart` (reopening the chat can reattach to the old process)"
 CHROMIUM_INSTALL_TIMEOUT_S = 900
 
 _lock = threading.Lock()
@@ -42,28 +47,118 @@ _stack_checked = False
 _chromium_checked = False
 
 
-def _import_stack() -> dict[str, Any]:
-    """The module-level names tools/web_tools.py binds at import, re-imported after an install."""
+def _load_curl_cffi() -> dict[str, Any]:
     from curl_cffi import requests as curl_requests
+    return {"curl_requests": curl_requests}
+
+
+def _load_scrapling() -> dict[str, Any]:
     from scrapling.fetchers import AsyncStealthySession
+    return {"AsyncStealthySession": AsyncStealthySession}
+
+
+def _load_pymupdf() -> dict[str, Any]:
     import pymupdf as fitz
+    return {"fitz": fitz}
+
+
+def _load_trafilatura() -> dict[str, Any]:
     import trafilatura
-    return {
-        "curl_requests": curl_requests, "HAS_CURL_CPERF": True,
-        "AsyncStealthySession": AsyncStealthySession, "HAS_SCRAPLING": True,
-        "fitz": fitz, "HAS_PYMUPDF": True,
-        "trafilatura": trafilatura, "HAS_TRAFILATURA": True,
-    }
+    return {"trafilatura": trafilatura}
+
+
+class _Package(NamedTuple):
+    label: str
+    module: str
+    load: Callable[[], dict[str, Any]]  # the names tools/web_tools.py binds at import
+    without_it: str
+
+
+# Keyed by the availability flag tools/web_tools.py sets at import.
+_PACKAGES = {
+    "HAS_CURL_CPERF": _Package("curl_cffi", "curl_cffi", _load_curl_cffi,
+                               "the fast browser-like fetch is skipped"),
+    "HAS_SCRAPLING": _Package("Scrapling", "scrapling", _load_scrapling,
+                              "JavaScript, Cloudflare and PubMed/PMC pages may fail"),
+    "HAS_PYMUPDF": _Package("PyMuPDF", "pymupdf", _load_pymupdf,
+                            "PDF links cannot be read, web pages are not affected"),
+    "HAS_TRAFILATURA": _Package("trafilatura", "trafilatura", _load_trafilatura,
+                                "page text keeps menus, CSS and scripts"),
+}
+STACK_FLAGS = tuple(_PACKAGES)
 
 
 def stack_present(target_globals: dict[str, Any]) -> bool:
     return all(target_globals.get(flag) for flag in STACK_FLAGS)
 
 
+def _bind(flags: Iterable[str], target_globals: dict[str, Any]) -> dict[str, Exception]:
+    """Import each flag's package on its own and bind the ones that load; {flag: error} for the rest."""
+    failures: dict[str, Exception] = {}
+    for flag in flags:
+        try:
+            target_globals.update(_PACKAGES[flag].load())
+            target_globals[flag] = True
+        except Exception as exc:  # a broken package must not take the others down
+            failures[flag] = exc
+    return failures
+
+
+def _absent(flag: str, exc: Exception) -> bool:
+    """Not installed at all, as opposed to installed but failing to load."""
+    return isinstance(exc, ModuleNotFoundError) and (exc.name or "").partition(".")[0] == _PACKAGES[flag].module
+
+
+def _vc_runtime_missing() -> bool:
+    import ctypes
+    try:
+        ctypes.WinDLL("msvcp140.dll")
+    except OSError:
+        return True
+    return False
+
+
+def _load_fix(exc: Exception) -> str:
+    if sys.platform == "win32" and "DLL load failed" in str(exc):
+        cause = ("this Windows has no Microsoft Visual C++ runtime (msvcp140.dll)" if _vc_runtime_missing()
+                 else "the usual cause is an outdated Microsoft Visual C++ runtime")
+        return f"{cause}; install {VC_REDIST_URL}, then {RESTART}. Reinstalling {EXTRA} does not help"
+    return f"resolve that import error, then {RESTART}. {EXTRA} is already installed"
+
+
+def _install_fix() -> str:
+    from pm.environments_adopt import restart_pending
+    if (restart_pending() or "").startswith(f"{EXTRA} "):
+        return f"{RESTART}; the install succeeded but this process still runs the previous environment"
+    return f"run `{MANUAL_HINT}`, then {RESTART}"
+
+
+def describe_failures(failures: dict[str, Exception], install_error: Optional[Exception] = None) -> str:
+    """Which packages do not work, why, what is lost and the fix that applies to that cause."""
+    parts = []
+    absent = [flag for flag, exc in failures.items() if _absent(flag, exc)]
+    if absent:
+        packages = [_PACKAGES[flag] for flag in absent]
+        reason = f" ({getattr(install_error, 'cause', install_error)})" if install_error else ""
+        parts.append(f"{', '.join(p.label for p in packages)} not available{reason}. "
+                     f"Effect: {'; '.join(p.without_it for p in packages)}. Fix: {_install_fix()}.")
+    for flag, exc in failures.items():
+        if flag not in absent:
+            parts.append(f"{_PACKAGES[flag].label} is installed but fails to load ({str(exc).rstrip('.')}). "
+                         f"Effect: {_PACKAGES[flag].without_it}. Fix: {_load_fix(exc)}.")
+    return " ".join(parts)
+
+
+def package_problem(flag: str) -> str:
+    """The same explanation for one package, for the error of a call that needed it."""
+    return describe_failures(_bind([flag], {})) or f"{_PACKAGES[flag].label} is not loaded; {RESTART}."
+
+
 def ensure_local_fetcher_stack(target_globals: dict[str, Any]) -> bool:
     """Make the ``web-local`` extra importable in *target_globals* (tools.web_tools' namespace),
-    installing it through PM on first use. Once per process: a declined prompt, a failed sync or
-    a generation that needs a restart is reported once, then the fetcher runs degraded."""
+    installing it through PM on first use. Once per process: a declined prompt, a failed sync, a
+    generation that needs a restart or a package that cannot load is reported once, then the
+    fetcher runs with the packages that do work."""
     global _stack_checked
     if stack_present(target_globals):
         return True
@@ -71,14 +166,19 @@ def ensure_local_fetcher_stack(target_globals: dict[str, Any]) -> bool:
         if _stack_checked:
             return stack_present(target_globals)
         _stack_checked = True
-        from pm.extras import ensure_and_bind
-        if ensure_and_bind(EXTRA, _import_stack, target_globals):
+        from pm.extras import ensure_import
+        install_error: Optional[Exception] = None
+        try:
+            ensure_import(EXTRA)
+        except Exception as exc:  # declined, offline, failed sync, restart needed: run degraded
+            install_error = exc
+        failures = _bind([flag for flag in STACK_FLAGS if not target_globals.get(flag)], target_globals)
+        if not failures:
             logger.info("web-local extra ready: curl_cffi, Scrapling, trafilatura, PyMuPDF")
             return True
-        logger.warning(
-            "web_extract local backend is running without its full fetcher stack; install it with `%s` "
-            "(then restart Hermes).", MANUAL_HINT,
-        )
+        working = [_PACKAGES[flag].label for flag in STACK_FLAGS if flag not in failures]
+        logger.warning("web_extract local backend: %d of %d packages work (%s). %s", len(working), len(STACK_FLAGS),
+                       ", ".join(working) or "plain httpx only", describe_failures(failures, install_error))
         return False
 
 
