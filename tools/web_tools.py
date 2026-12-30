@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+import time
 from typing import Any, Callable, Dict, List, Optional, overload
 # Per-vendor client cache slots; plugins read/write these via tools.web_tools (tests reset them to None).
 _firecrawl_client = _firecrawl_client_config = _parallel_client = _async_parallel_client = _exa_client = None
@@ -619,6 +620,12 @@ def _curl_pinned_dns(url: str) -> Optional[dict[Any, list[str]]]:
     return {CurlOpt.RESOLVE: [f"{host}:{port}:" + ",".join(f"[{ip}]" if ":" in ip else ip for ip in ips)]}
 
 
+def _short_error(exc: BaseException) -> str:
+    """Type and first line: a browser launch error carries a page of call log."""
+    lines = str(exc).strip().splitlines()
+    return f"{type(exc).__name__}: {lines[0][:160]}" if lines else type(exc).__name__
+
+
 async def _fetch_raw(url: str, timeout: int = 60) -> tuple[bytes, dict, int, str, str]:
     """
     Fetch URL bytes with tiered fallback strategy:
@@ -649,6 +656,18 @@ async def _fetch_raw(url: str, timeout: int = 60) -> tuple[bytes, dict, int, str
 
     curl_cffi_status: int | None = None
     curl_cffi_content: bytes | None = None
+    # What each tier did, as one log line per URL: the name of the last tier alone reads as if the
+    # others had never run.
+    trail: list[str] = []
+    started = time.monotonic()
+
+    def _log_trail() -> None:
+        logger.info("Local fetch of %s: %s (%.1fs)", url, ", then ".join(trail), time.monotonic() - started)
+
+    if not HAS_CURL_CPERF:
+        trail.append("curl_cffi not loaded")
+    elif is_reddit or is_pubmed:
+        trail.append("curl_cffi skipped (site needs a browser)")
 
     # ── Tier 1: curl_cffi (Chrome TLS fingerprint, fast, no browser) ──────
     # Skipped for Reddit (JS shell / "prove you are human") and PubMed (reCAPTCHA)
@@ -675,16 +694,24 @@ async def _fetch_raw(url: str, timeout: int = 60) -> tuple[bytes, dict, int, str
             curl_cffi_status = resp.status_code
             curl_cffi_content = resp.content
             if resp.status_code < 400 and _is_content_sufficient(resp.content, current):
+                trail.append(f"curl_cffi HTTP {resp.status_code}")
+                _log_trail()
                 return resp.content, dict(resp.headers), resp.status_code, "curl_cffi", current
+            trail.append(f"curl_cffi HTTP {resp.status_code}"
+                         + (" without usable content" if resp.status_code < 400 else ""))
             # status >= 400 or JS shell → fall through to browser tier
             logger.debug("curl_cffi: status=%d, content insufficient → escalating", resp.status_code)
         except _LocalFetchBlocked:
             raise
         except Exception as e:
+            trail.append(f"curl_cffi failed ({_short_error(e)})")
             logger.debug("curl_cffi failed: %s", e)
 
     # ── Tier 2: Scrapling (Playwright-based, handles JS/Cloudflare) ───────
-    if HAS_SCRAPLING:
+    if not HAS_SCRAPLING:
+        trail.append("Scrapling not loaded")
+    else:
+        scrapling_outcome = "gave no page"
         try:
             solve_cf = _is_cloudflare_protected(curl_cffi_status, curl_cffi_content)
             if solve_cf:
@@ -711,7 +738,8 @@ async def _fetch_raw(url: str, timeout: int = 60) -> tuple[bytes, dict, int, str
             # NCBI: one retry, but only when the first attempt saw content and lost it in the final
             # capture (a navigation race). A wait that ran out without the challenge clearing is not
             # retried: a second 25 s wait rarely helps, and httpx is next.
-            _pubmed_max_attempts = 2 if _ncbi_has_content is not None else 1
+            # Other sites: a second attempt only to switch the Cloudflare solver on (below).
+            _pubmed_max_attempts = 2
 
             for _pubmed_attempt in range(_pubmed_max_attempts):
                 logger.debug(
@@ -756,6 +784,8 @@ async def _fetch_raw(url: str, timeout: int = 60) -> tuple[bytes, dict, int, str
                             _scrapling_hard_timeout, solve_cf,
                         )
                         resp = None
+                        scrapling_outcome = (f"timed out after {_scrapling_hard_timeout}s"
+                                             + (" on the Cloudflare challenge" if solve_cf else ""))
                     if resp and resp.status < 400:
                         content = resp.body
                         # Scrapling may return bytes or str
@@ -773,6 +803,7 @@ async def _fetch_raw(url: str, timeout: int = 60) -> tuple[bytes, dict, int, str
                                 "Scrapling returned content still showing Cloudflare challenge — "
                                 "solver failed, skipping to next tier"
                             )
+                            scrapling_outcome = "did not get past the Cloudflare challenge"
                             break  # CF unsolvable, don't retry
                         # Reject PubMed/PMC title-only shells or unresolved challenge pages.
                         # Scrapling can return HTTP 200 before the real article body exists;
@@ -790,21 +821,36 @@ async def _fetch_raw(url: str, timeout: int = 60) -> tuple[bytes, dict, int, str
                                 continue
                             logger.warning("%s: Scrapling returned %s after attempt %d, skipping to next tier",
                                            _ncbi_label, reason, _pubmed_attempt + 1)
+                            scrapling_outcome = f"got no article ({reason})"
                             break
                         # The browser followed any redirects itself: re-gate the landing URL.
                         final_url = str(getattr(resp, "url", "") or url)
                         if final_url != url:
                             await _guard_hop(final_url)
                         headers = dict(resp.headers or {})
-                        logger.debug("Scrapling fetch succeeded (status=%d)", resp.status)
+                        trail.append(f"Scrapling HTTP {resp.status}")
+                        _log_trail()
                         return content, headers, resp.status, "scrapling", final_url
-                    logger.debug("Scrapling returned status %d", resp.status if resp else -1)
+                    if resp:
+                        scrapling_outcome = f"HTTP {resp.status}"
+                        # curl_cffi may have failed or been served another page, so the solver was off
+                        # when the browser met the challenge itself.
+                        body = resp.body.encode("utf-8", errors="replace") if isinstance(resp.body, str) else resp.body
+                        if not solve_cf and _is_cloudflare_protected(resp.status, body):
+                            logger.info("Scrapling met a Cloudflare challenge; retrying with the solver on")
+                            scrapling_outcome += " (Cloudflare challenge)"
+                            solve_cf = True
+                            continue
+                    if _ncbi_has_content is None:
+                        break
                 finally:
                     await session.close()
         except _LocalFetchBlocked:
             raise
         except Exception as e:
+            scrapling_outcome = f"failed ({_short_error(e)})"
             logger.debug("Scrapling failed: %s", e)
+        trail.append(f"Scrapling {scrapling_outcome}")
 
     # ── Tier 3: httpx (last resort, no stealth) ───────────────────────────
     try:
@@ -816,14 +862,18 @@ async def _fetch_raw(url: str, timeout: int = 60) -> tuple[bytes, dict, int, str
         final_url = str(resp.url)
         if final_url != url:
             await _guard_hop(final_url)
+        trail.append(f"httpx HTTP {resp.status_code}")
+        _log_trail()
         return resp.content, dict(resp.headers), resp.status_code, "httpx", final_url
     except SSRFConnectionBlocked as e:
         raise _LocalFetchBlocked(url, _UNSAFE_HOP_MSG) from e
     except _LocalFetchBlocked:
         raise
     except Exception as e:
+        trail.append(f"httpx failed ({_short_error(e)})")
         logger.debug("httpx failed: %s", e)
 
+    _log_trail()
     raise Exception(f"All local fetchers failed for {url}")
 
 
@@ -881,7 +931,8 @@ async def _fetch_and_process_locally(url: str, timeout: int = 60) -> Optional[di
     # Tiers 1-2 only return < 400; the httpx last resort returns whatever came back. An error page
     # is not an article: let the cloud fallback (or the per-URL error) handle it.
     if status_code >= 400:
-        logger.info("Local fetch got HTTP %d for %s via %s; falling back", status_code, url, fetcher)
+        logger.info("Local fetch of %s ended with HTTP %d (every tier tried is listed above); falling back",
+                    url, status_code)
         return None
 
     content_type = headers.get("content-type", "text/html")
