@@ -13,7 +13,7 @@ import pytest
 
 from agent import web_search_registry
 from agent.web_search_provider import WebSearchProvider
-from tools import web_tools, web_tools_extract as wte
+from tools import web_tools, web_tools_extract as wte, web_tools_local_deps
 
 
 class _HangingExtractProvider(WebSearchProvider):
@@ -54,6 +54,12 @@ def hanging_provider(monkeypatch):
     with web_search_registry._lock:
         web_search_registry._providers.clear()
         web_search_registry._providers.update(previous)
+
+
+@pytest.fixture(autouse=True)
+def no_browser_download(monkeypatch):
+    """Local mode provisions Chromium first; without a cached build that is a real ~150 MB download."""
+    monkeypatch.setattr(web_tools_local_deps, "ensure_chromium", lambda: True)
 
 
 URLS = ["https://example.com/a", "https://example.com/b"]

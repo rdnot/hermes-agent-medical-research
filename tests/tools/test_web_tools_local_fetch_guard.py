@@ -13,8 +13,14 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from tools import web_tools
+from tools import web_tools, web_tools_local_deps
 from utils import url_safety
+
+
+@pytest.fixture(autouse=True)
+def no_browser_download(monkeypatch):
+    """Local mode provisions Chromium first; without a cached build that is a real ~150 MB download."""
+    monkeypatch.setattr(web_tools_local_deps, "ensure_chromium", lambda: True)
 
 
 @pytest.fixture
@@ -296,7 +302,6 @@ async def test_redirect_loop_reaches_cloud_fallback_in_web_extract(local_mode, m
     monkeypatch.setattr(wsr, "get_provider", lambda name: _Cloud() if name == "cloudx" else None)
     monkeypatch.setattr(web_tools, "_dispatch_extract", _dispatch)
     monkeypatch.setattr(deps, "ensure_local_fetcher_stack", lambda g: True)
-    monkeypatch.setattr(deps, "ensure_chromium", lambda: True)
     out = json.loads(await web_tools.web_extract_tool(["https://loop.example/start"]))
     entry = out["results"][0]
     assert entry["content"] == "cloud text" and not entry.get("error")
